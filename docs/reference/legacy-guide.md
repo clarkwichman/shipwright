@@ -643,7 +643,7 @@ Most commands are bash. The dashboard server and the commands routed through `ru
 | `scripts/sw-guild.sh` | 557 | Knowledge Guilds & Cross-Team Learning |
 | `scripts/sw-heartbeat.sh` | 307 | File-based agent heartbeat protocol |
 | `scripts/sw-hello.sh` | 67 | Hello World Command |
-| `scripts/sw-hygiene.sh` | 724 | Repository Organization & Cleanup |
+| `scripts/sw-hygiene.sh` | 728 | Repository Organization & Cleanup |
 | `scripts/sw-incident.sh` | 1141 | Autonomous Incident Detection & Response |
 | `scripts/sw-init.sh` | 871 | Complete setup for Shipwright + Shipwright |
 | `scripts/sw-instrument.sh` | 691 | Pipeline Instrumentation & Feedback Loops |
