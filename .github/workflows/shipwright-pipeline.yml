@@ -220,8 +220,11 @@ jobs:
             # W2-07: the triage model is the haiku alias from config/models.json. A null or missing alias is an error,
             # never --model "null"; the empty response below then takes the fail-safe path (reject, do not approve).
             TRIAGE_MODEL="$(jq -r '.aliases.haiku // empty' config/models.json 2>/dev/null || echo "")"
+            # --tools "": triage is a one-turn text answer. With tools on, the model sometimes spends its only turn
+            # reading the repo (agent-exec appends the project memory) and claude prints "Error: Reached max turns (1)"
+            # in place of an answer, which rejected #8759 in run 45898355252.
             if [[ -n "$TRIAGE_MODEL" && "$TRIAGE_MODEL" != "null" ]]; then
-              RESPONSE=$(scripts/lib/agent-exec.sh claude -p "$PROMPT_TEXT" --max-turns 1 --model "$TRIAGE_MODEL" 2>/dev/null || echo "")
+              RESPONSE=$(scripts/lib/agent-exec.sh claude -p "$PROMPT_TEXT" --max-turns 1 --tools "" --model "$TRIAGE_MODEL" 2>/tmp/triage-err.log || echo "")
             else
               echo "::error::config/models.json has no haiku alias; triage cannot run"
               RESPONSE=""
@@ -238,10 +241,19 @@ jobs:
             fi
           fi
 
-          # Parse response
-          APPROVED=$(echo "$RESPONSE" | grep -i "^APPROVED:" | head -1 | awk '{print $2}' | tr '[:upper:]' '[:lower:]')
-          COMPLEXITY=$(echo "$RESPONSE" | grep -i "^COMPLEXITY:" | head -1 | awk '{print $2}' | tr '[:upper:]' '[:lower:]')
-          REASON=$(echo "$RESPONSE" | grep -i "^REASON:" | head -1 | sed 's/^REASON: *//')
+          # Parse response. Models often bold the keys (**APPROVED:** true) or indent them: drop markdown
+          # emphasis, heading marks and leading space before matching, so a formatted answer still parses.
+          PARSED=$(printf '%s\n' "$RESPONSE" | sed -e 's/[*`#]//g' -e 's/^[[:space:]-]*//')
+          APPROVED=$(echo "$PARSED" | grep -i "^APPROVED:" | head -1 | awk '{print $2}' | tr '[:upper:]' '[:lower:]')
+          COMPLEXITY=$(echo "$PARSED" | grep -i "^COMPLEXITY:" | head -1 | awk '{print $2}' | tr '[:upper:]' '[:lower:]')
+          REASON=$(echo "$PARSED" | grep -i "^REASON:" | head -1 | sed 's/^REASON: *//')
+          if [[ -z "$APPROVED" ]]; then
+            # Shown so an unparseable answer (an error string, a refusal) is diagnosable from the log.
+            echo "::warning::triage response did not parse; first lines follow"
+            printf '%s\n' "$RESPONSE" | head -8
+            echo "--- triage stderr (tail) ---"
+            tail -20 /tmp/triage-err.log 2>/dev/null || true
+          fi
 
           # Fail-safe defaults: never auto-approve on parse failure
           APPROVED="${APPROVED:-false}"
@@ -397,6 +409,16 @@ jobs:
     runs-on: ubuntu-latest
     # Generous timeout — watchdog handles stuck detection via heartbeat signals
     timeout-minutes: 180
+    # The workflow-level grant plus what the steward stage reads and does with the built-in token
+    # (ADR-0017): checks and statuses on the PR head, failed job logs, and job reruns (actions: write).
+    # Without them `steward inspect` got HTTP 403 and the stage failed ("cannot read PR").
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      checks: read
+      statuses: read
+      actions: write
 
     env:
       ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
@@ -416,13 +438,27 @@ jobs:
       GIT_CONFIG_KEY_1: credential.https://github.com.helper
       GIT_CONFIG_VALUE_1: ''
       GIT_CONFIG_KEY_2: credential.helper
-      GIT_CONFIG_VALUE_2: '!f() { test "$1" = get || exit 0; proto=; host=; while IFS= read -r l && [ -n "$l" ]; do case "$l" in protocol=*) proto=${l#protocol=};; host=*) host=${l#host=};; esac; done; t=${GITHUB_TOKEN:-$GH_TOKEN}; if [ "$proto" = https ] && [ "$host" = github.com ] && [ -n "$t" ]; then printf "username=x-access-token\npassword=%s\n" "$t"; fi; }; f'
+      GIT_CONFIG_VALUE_2: '!f() { test "$1" = get || exit 0; proto=; host=; while IFS= read -r l && [ -n "$l" ]; do case "$l" in protocol=*) proto=${l#protocol=};; host=*) host=${l#host=};; esac; done; t=${SHIPWRIGHT_PUSH_TOKEN:-${GITHUB_TOKEN:-$GH_TOKEN}}; if [ "$proto" = https ] && [ "$host" = github.com ] && [ -n "$t" ]; then printf "username=x-access-token\npassword=%s\n" "$t"; fi; }; f'
       GIT_CONFIG_KEY_3: core.hooksPath
       GIT_CONFIG_VALUE_3: /dev/null
       GIT_CONFIG_KEY_4: core.fsmonitor
       GIT_CONFIG_VALUE_4: "false"
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      # SHIPWRIGHT_GH_TOKEN (a fine-grained token or GitHub App token with contents, pull requests,
+      # issues and workflows write on this repository), when set, does the run's git pushes, opens its
+      # PR and merges it. GitHub starts no workflows for pushes and PRs made with the built-in
+      # GITHUB_TOKEN, so without it a pipeline PR gets no CI. Issue comments stay on the built-in
+      # token: SHIPWRIGHT-* markers are trusted only from github-actions[bot] (ADR-0007), and a
+      # personal token would sign them as a person, so the watchdog, start cap and retries would
+      # not see them. Agents never see either token (agent-exec.sh, F9).
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SHIPWRIGHT_PUSH_TOKEN: ${{ secrets.SHIPWRIGHT_GH_TOKEN }}
+      # A pipeline PR merges only on green CI: no checks at all is never "done" (steward) and never
+      # merged (merge stage). Without SHIPWRIGHT_GH_TOKEN such PRs wait open for a person.
+      SW_REQUIRE_CI: "1"
+      # The build loop and test stage run `npm test` (the whole bash suite) as their gate; one suite at a
+      # time that is ~28 minutes per run, enough for a one-line fix to hit the job timeout.
+      SW_TEST_JOBS: "4"
       NO_COLOR: "1"
 
     steps:
@@ -442,26 +478,23 @@ jobs:
           git config user.email "shipwright[bot]@users.noreply.github.com"
 
       - name: Restore persistent state
-        run: |
-          mkdir -p ~/.shipwright/memory
-          if git fetch origin shipwright-data 2>/dev/null; then
-            echo "Restoring state from shipwright-data branch..."
-            for file in events.jsonl costs.json budget.json; do
-              git show "origin/shipwright-data:${file}" > ~/.shipwright/"${file}" 2>/dev/null || true
-            done
-            for file in $(git ls-tree -r --name-only origin/shipwright-data -- memory/ 2>/dev/null); do
-              mkdir -p ~/.shipwright/"$(dirname "$file")"
-              git show "origin/shipwright-data:${file}" > ~/.shipwright/"${file}" 2>/dev/null || true
-            done
-            echo "State restored successfully"
-          else
-            echo "No shipwright-data branch found — starting fresh"
-          fi
+        # Merge-safe restore/persist: scripts/ci/state-sync.sh (concurrent runs no longer erase each other's costs).
+        run: scripts/ci/state-sync.sh restore
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y tmux jq
+
+      # Bun runs the TypeScript commands the bash pipeline calls: the governance brief and review checklist
+      # (ADR-0010) and the failure classifier (W2-04). Without it they fall back or are skipped.
+      # Same pin as test.yml and ts-check.yml; bun.lock is the only root lockfile (#8647).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.2.19
+
+      - name: Install TypeScript dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Install Claude Code
         run: |
@@ -920,54 +953,9 @@ jobs:
 
       - name: Persist state to shipwright-data branch
         if: always() && steps.claim_check.outputs.skip != 'true'
-        run: |
-          SW_STATE_DIR=$(mktemp -d)
-          cd "$SW_STATE_DIR"
-          git init
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch origin shipwright-data 2>/dev/null; then
-            git checkout -b shipwright-data origin/shipwright-data
-          else
-            git checkout --orphan shipwright-data
-            echo "# Shipwright Persistent State" > README.md
-          fi
-          cp ~/.shipwright/events.jsonl . 2>/dev/null || true
-          cp ~/.shipwright/costs.json . 2>/dev/null || true
-          cp ~/.shipwright/budget.json . 2>/dev/null || true
-          if [[ -d ~/.shipwright/memory ]]; then
-            cp -r ~/.shipwright/memory . 2>/dev/null || true
-          fi
-          git config user.name "shipwright[bot]"
-          git config user.email "shipwright[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet 2>/dev/null; then
-            echo "No state changes to persist"
-          else
-            git commit -m "chore: persist pipeline state [skip ci]"
-            # Retry with jitter — concurrent pipelines race on this branch
-            PUSHED=false
-            for ATTEMPT in 1 2 3 4 5; do
-              if git push origin shipwright-data 2>/dev/null; then
-                PUSHED=true
-                break
-              fi
-              JITTER=$((RANDOM % 10 + 2))
-              echo "Push attempt $ATTEMPT failed — retrying in ${JITTER}s..."
-              sleep "$JITTER"
-              # Re-fetch, rebase, and retry
-              git fetch origin shipwright-data 2>/dev/null || true
-              git rebase origin/shipwright-data 2>/dev/null || {
-                echo "Rebase conflict — force pushing"
-                git rebase --abort 2>/dev/null || true
-                git push origin shipwright-data --force 2>/dev/null && PUSHED=true && break
-              }
-            done
-            if [ "$PUSHED" = "true" ]; then
-              echo "State persisted to shipwright-data branch"
-            else
-              echo "WARNING: Failed to persist state after 5 attempts — non-fatal, continuing"
-            fi
-          fi
+        # Never fails the job: a state write that loses every push race is a warning, not a failed run.
+        continue-on-error: true
+        run: scripts/ci/state-sync.sh persist pipeline
 
       - name: Notify dashboard — pipeline result
         if: always() && steps.claim_check.outputs.skip != 'true'

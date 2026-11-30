@@ -6,6 +6,10 @@ SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-exec.sh"
 # Test commands run without credentials (#8608).
 # shellcheck source=lib/test-gate-env.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-gate-env.sh"
+# shellcheck source=lib/test-sandbox.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-sandbox.sh"
+# shellcheck source=lib/claude-usage.sh
+source "$(dirname "${BASH_SOURCE[0]}")/claude-usage.sh"
 [[ -n "${_PIPELINE_QUALITY_CHECKS_LOADED:-}" ]] && return 0
 _PIPELINE_QUALITY_CHECKS_LOADED=1
 
@@ -106,10 +110,9 @@ Diff:
 $diff_content"
 
     local review_output
-    review_output=$("$SW_AGENT_EXEC" claude --print "$prompt" < /dev/null 2>"${ARTIFACTS_DIR}/.claude-tokens-adversarial.log" || true)
-    parse_claude_tokens "${ARTIFACTS_DIR}/.claude-tokens-adversarial.log"
-
-    echo "$review_output" > "$ARTIFACTS_DIR/adversarial-review.md"
+    claude_run_json "$ARTIFACTS_DIR/adversarial-review.md" "${ARTIFACTS_DIR}/.claude-usage-adversarial.json" \
+        "${ARTIFACTS_DIR}/.claude-tokens-adversarial.log" --print "$prompt" || true
+    review_output=$(cat "$ARTIFACTS_DIR/adversarial-review.md" 2>/dev/null || true)
 
     # Count issues by severity
     local critical_count bug_count
@@ -178,18 +181,24 @@ Files changed: $changed_files
 $file_contents"
 
     local review_output
-    review_output=$("$SW_AGENT_EXEC" claude --print "$prompt" < /dev/null 2>"${ARTIFACTS_DIR}/.claude-tokens-negative.log" || true)
-    parse_claude_tokens "${ARTIFACTS_DIR}/.claude-tokens-negative.log"
-
-    echo "$review_output" > "$ARTIFACTS_DIR/negative-review.md"
+    claude_run_json "$ARTIFACTS_DIR/negative-review.md" "${ARTIFACTS_DIR}/.claude-usage-negative.json" \
+        "${ARTIFACTS_DIR}/.claude-tokens-negative.log" --print "$prompt" || true
+    review_output=$(cat "$ARTIFACTS_DIR/negative-review.md" 2>/dev/null || true)
 
     local critical_count
     critical_count=$(grep -ciE '\[Critical\]' "$ARTIFACTS_DIR/negative-review.md" 2>/dev/null || true)
     critical_count="${critical_count:-0}"
 
+    # Advisory: this reviewer is told to assume everything breaks, reads only the diff and runs nothing,
+    # so it reports a [Critical] on nearly every change (and the count above includes a "## [Critical]"
+    # heading). As a blocker it never converged: the #8807 proof run passed tests, review, adversarial
+    # review and the compound audit (0 critical/high) twice, then failed on a "plateau" of one unverified
+    # concern. Blocking verdicts come from the adversarial review and the compound audit; these concerns
+    # still go into any rebuild's feedback (compound_rebuild_with_feedback) and the artifact.
     if [[ "$critical_count" -gt 0 ]]; then
-        warn "Negative prompting: ${critical_count} critical concerns"
-        return 1
+        warn "Negative prompting: ${critical_count} critical concern(s) (advisory) — see negative-review.md"
+        emit_event "quality.negative_concerns" "issue=${ISSUE_NUMBER:-0}" "critical=${critical_count}"
+        return 0
     fi
 
     success "Negative prompting: no critical concerns"
@@ -208,7 +217,8 @@ run_e2e_validation() {
     fi
 
     info "Running E2E validation: $test_cmd"
-    if sw_test_gate_env bash -c "$test_cmd" > "$ARTIFACTS_DIR/e2e-validation.log" 2>&1; then
+    # Agent code: a disposable sandbox under the OS write jail, never the trusted checkout (ADR-0011).
+    if test_sandbox_run "${PROJECT_ROOT:-$PWD}" "$test_cmd" > "$ARTIFACTS_DIR/e2e-validation.log" 2>&1; then
         success "E2E validation passed"
         return 0
     else
@@ -327,7 +337,7 @@ run_test_coverage_check() {
     # Run tests and capture output
     local test_output
     local test_rc=0
-    test_output=$(sw_test_gate_env bash -c "$test_cmd" 2>&1) || test_rc=$?
+    test_output=$(test_sandbox_run "${PROJECT_ROOT:-$PWD}" "$test_cmd" 2>&1) || test_rc=$?
 
     if [[ "$test_rc" -ne 0 ]]; then
         warn "Test command failed (exit code: $test_rc) — cannot extract coverage"

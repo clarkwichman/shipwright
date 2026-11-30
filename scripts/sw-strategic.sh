@@ -10,7 +10,7 @@ SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/agent-exec.sh"
 # When sourced, do NOT add set -euo pipefail — the parent handles that.
 # When run directly, main() sets up the error handling.
 
-VERSION="4.0.0"
+VERSION="4.1.0"
 
 # ─── Paths (set defaults if not provided by parent) ──────────────────────────
 SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
@@ -53,6 +53,10 @@ fi
 STRATEGIC_MAX_ISSUES=5
 STRATEGIC_COOLDOWN_SECONDS=14400  # 4 hours
 source "$(dirname "${BASH_SOURCE[0]}")/lib/models.sh"
+# Issue titles are written by anyone who can open an issue, and this prompt's answer becomes new
+# issues: titles reach the model sanitized and wrapped as data (trust boundary, ADR-0011).
+# shellcheck source=lib/untrusted.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/untrusted.sh"
 STRATEGIC_MODEL="$(models_resolve sonnet)" || { echo "sw-strategic: cannot resolve the sonnet model (config/models.json)" >&2; exit 1; }
 # shellcheck disable=SC2034
 STRATEGIC_MAX_TOKENS=4096
@@ -430,6 +434,11 @@ ${failed:-  (none yet)}"
         fi
     fi
 
+    # Titles come from GitHub issues: inert, sanitized data from here on.
+    open_issues=$(untrusted_block "open GitHub issue titles" "$open_issues")
+    recent_closed=$(untrusted_block "recently closed GitHub issue titles" "$recent_closed")
+    [[ -n "$outcomes_section" ]] && outcomes_section=$(untrusted_block "past issue titles and outcomes" "$outcomes_section")
+
     # Compose the prompt
     cat <<PROMPT_EOF
 You are the Strategic PM for Shipwright — an autonomous software delivery system. Your job is to analyze the current state and recommend 1-3 high-impact improvements to build next.
@@ -504,7 +513,7 @@ strategic_call_api() {
     local tmp_prompt
     tmp_prompt=$(mktemp)
     # shellcheck disable=SC2064
-    trap "rm -f '$tmp_prompt'" RETURN
+    trap "rm -f '$tmp_prompt'; trap - RETURN" RETURN
     printf '%s' "$prompt" > "$tmp_prompt"
 
     local response_text

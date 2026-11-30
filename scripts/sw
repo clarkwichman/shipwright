@@ -5,7 +5,7 @@
 # ╚═══════════════════════════════════════════════════════════════════════════╝
 set -euo pipefail
 
-VERSION="4.0.0"
+VERSION="4.1.0"
 
 # Resolve symlinks (required for npm global install where bin/ symlinks to node_modules/)
 SOURCE="${BASH_SOURCE[0]}"
@@ -643,6 +643,36 @@ main() {
             ;;
         failure)
             run_ts failure "$@"
+            ;;
+        scorecard)
+            run_ts scorecard "$@"
+            ;;
+        eval)
+            run_ts eval "$@"
+            ;;
+        verify)
+            run_ts verify "$@"
+            ;;
+        governance|gov)
+            run_ts governance "$@"
+            ;;
+        tournament)
+            run_ts tournament "$@"
+            ;;
+        acceptance)
+            run_ts acceptance "$@"
+            ;;
+        repomodel|code)
+            run_ts repomodel "$@"
+            ;;
+        bench)
+            run_ts bench "$@"
+            ;;
+        route)
+            run_ts route "$@"
+            ;;
+        proof)
+            run_ts proof "$@"
             ;;
         *)
             error "Unknown command: ${cmd}"

@@ -37,7 +37,11 @@ fi
 # Cross-pipeline discovery (learnings from other pipeline runs)
 [[ -f "$SCRIPT_DIR/sw-discovery.sh" ]] && source "$SCRIPT_DIR/sw-discovery.sh" 2>/dev/null || true
 # Source loop sub-modules for modular iteration management
+# shellcheck source=lib/claude-usage.sh
+source "$SCRIPT_DIR/lib/claude-usage.sh"  # accumulate_loop_tokens
 [[ -f "$SCRIPT_DIR/lib/loop-iteration.sh" ]] && source "$SCRIPT_DIR/lib/loop-iteration.sh"
+[[ -f "$SCRIPT_DIR/lib/governance-brief.sh" ]] && source "$SCRIPT_DIR/lib/governance-brief.sh"  # ADR-0010
+[[ -f "$SCRIPT_DIR/lib/repo-model.sh" ]] && source "$SCRIPT_DIR/lib/repo-model.sh"  # ADR-0016
 [[ -f "$SCRIPT_DIR/lib/loop-convergence.sh" ]] && source "$SCRIPT_DIR/lib/loop-convergence.sh"
 [[ -f "$SCRIPT_DIR/lib/loop-restart.sh" ]] && source "$SCRIPT_DIR/lib/loop-restart.sh"
 [[ -f "$SCRIPT_DIR/lib/loop-progress.sh" ]] && source "$SCRIPT_DIR/lib/loop-progress.sh"
@@ -48,6 +52,7 @@ source "$SCRIPT_DIR/lib/models.sh"  # W2-07: model aliases, efforts, the learned
 # Differential test gate: block only on failures this iteration introduced (#8633).
 # shellcheck source=lib/test-gate-baseline.sh
 source "$SCRIPT_DIR/lib/test-gate-baseline.sh"
+[[ -f "$SCRIPT_DIR/lib/env-cache.sh" ]] && source "$SCRIPT_DIR/lib/env-cache.sh"  # ADR-0020
 # Intelligent session restart with enhanced briefings and cross-session tracking
 [[ -f "$SCRIPT_DIR/lib/session-restart.sh" ]] && source "$SCRIPT_DIR/lib/session-restart.sh"
 # Context window budget monitoring (issue #209)
@@ -117,7 +122,7 @@ MAX_RESTARTS=$(_config_get_int "loop.max_restarts" 0 2>/dev/null || echo 0)
 SESSION_RESTART=false
 RESTART_COUNT=0
 REPO_OVERRIDE=""
-VERSION="4.0.0"
+VERSION="4.1.0"
 
 # ─── Token Tracking ─────────────────────────────────────────────────────────
 LOOP_INPUT_TOKENS=0
@@ -126,6 +131,7 @@ LOOP_COST_MILLICENTS=0
 
 # ─── Flexible Iteration Defaults (all config-driven) ───────────────────────
 AUTO_EXTEND=true
+AUTO_EXTEND_EXPLICIT=false
 EXTENSION_SIZE=$(_smart_int "loop.extension_size" 5)
 MAX_EXTENSIONS=$(_smart_int "loop.max_extensions" 3)
 EXTENSION_COUNT=0
@@ -186,6 +192,7 @@ show_help() {
     echo ""
     echo -e "${BOLD}OPTIONS${RESET}"
     echo -e "  ${CYAN}--repo <path>${RESET}             Change to directory before running (must be a git repo)"
+    echo -e "  ${CYAN}--goal-file <path>${RESET}        Read the goal from a file (keeps it out of the process list)"
     echo -e "  ${CYAN}--local${RESET}                   Disable GitHub operations (local-only mode)"
     echo -e "  ${CYAN}--max-iterations${RESET} N       Max loop iterations (default: 20)"
     echo -e "  ${CYAN}--test-cmd${RESET} \"cmd\"         Test command to run between iterations"
@@ -211,6 +218,7 @@ show_help() {
     echo -e "  ${CYAN}--quality-gates${RESET}           Enable automated quality gates before accepting completion"
     echo -e "  ${CYAN}--definition-of-done${RESET} FILE DoD checklist file — evaluated by AI against git diff"
     echo -e "  ${CYAN}--no-auto-extend${RESET}          Disable auto-extension when max iterations reached"
+    echo -e "  ${CYAN}--auto-extend${RESET}             Auto-extend even with an explicit --max-iterations (a set cap is hard otherwise)"
     echo -e "  ${CYAN}--extension-size${RESET} N         Additional iterations per extension (default: 5)"
     echo -e "  ${CYAN}--max-extensions${RESET} N         Max number of auto-extensions (default: 3)"
     echo ""
@@ -309,7 +317,8 @@ while [[ $# -gt 0 ]]; do
             ;;
         --definition-of-done=*) DOD_FILE="${1#--definition-of-done=}"; shift ;;
         --quality-gates) QUALITY_GATES_ENABLED=true; shift ;;
-        --no-auto-extend) AUTO_EXTEND=false; shift ;;
+        --no-auto-extend) AUTO_EXTEND=false; AUTO_EXTEND_EXPLICIT=true; shift ;;
+        --auto-extend) AUTO_EXTEND=true; AUTO_EXTEND_EXPLICIT=true; shift ;;
         --extension-size)
             EXTENSION_SIZE="${2:-}"
             [[ -z "$EXTENSION_SIZE" ]] && { error "Missing value for --extension-size"; exit 1; }
@@ -351,6 +360,15 @@ while [[ $# -gt 0 ]]; do
             [[ -z "$AGENT_ROLES" ]] && { error "Missing value for --roles"; exit 1; }
             shift 2
             ;;
+        --goal-file)
+            # The goal stays out of argv: anything that matches process command lines (ps, pgrep -f,
+            # pkill -f) would otherwise see the issue text and could signal this loop.
+            [[ -z "${2:-}" || ! -f "${2:-}" ]] && { error "--goal-file needs a readable file"; exit 1; }
+            [[ -n "$GOAL" ]] && { error "Give the goal once: as an argument or with --goal-file"; exit 1; }
+            GOAL="$(cat "$2")"
+            [[ -z "$GOAL" ]] && { error "--goal-file is empty: $2"; exit 1; }
+            shift 2
+            ;;
         --roles=*) AGENT_ROLES="${1#--roles=}"; shift ;;
         --help|-h)
             show_help
@@ -374,6 +392,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# An explicit --max-iterations is a hard cap unless --auto-extend asks for extensions too.
+if $MAX_ITERATIONS_EXPLICIT && ! $AUTO_EXTEND_EXPLICIT; then
+    AUTO_EXTEND=false
+fi
 
 # Auto-enable worktree for multi-agent
 if [[ "$AGENTS" -gt 1 ]]; then
@@ -568,57 +591,6 @@ select_audit_model() {
     echo "$default_model"
 }
 
-# ─── Token Accumulation ─────────────────────────────────────────────────────
-# Parse token counts from Claude CLI JSON output and accumulate running totals.
-# With --output-format json, the output is a JSON array containing a "result"
-# object with usage.input_tokens, usage.output_tokens, and total_cost_usd.
-accumulate_loop_tokens() {
-    local log_file="$1"
-    [[ ! -f "$log_file" ]] && return 0
-
-    # If jq is available and the file looks like JSON, parse structured output
-    if command -v jq >/dev/null 2>&1 && head -c1 "$log_file" 2>/dev/null | grep >/dev/null '\['; then
-        local input_tok output_tok cache_read cache_create cost_usd
-        # The result object is the last element in the JSON array
-        input_tok=$(jq -r '.[-1].usage.input_tokens // 0' "$log_file" 2>/dev/null || echo "0")
-        output_tok=$(jq -r '.[-1].usage.output_tokens // 0' "$log_file" 2>/dev/null || echo "0")
-        cache_read=$(jq -r '.[-1].usage.cache_read_input_tokens // 0' "$log_file" 2>/dev/null || echo "0")
-        cache_create=$(jq -r '.[-1].usage.cache_creation_input_tokens // 0' "$log_file" 2>/dev/null || echo "0")
-        cost_usd=$(jq -r '.[-1].total_cost_usd // 0' "$log_file" 2>/dev/null || echo "0")
-
-        LOOP_INPUT_TOKENS=$(( LOOP_INPUT_TOKENS + ${input_tok:-0} + ${cache_read:-0} + ${cache_create:-0} ))
-        LOOP_OUTPUT_TOKENS=$(( LOOP_OUTPUT_TOKENS + ${output_tok:-0} ))
-        # Accumulate cost in millicents for integer arithmetic
-        if [[ -n "$cost_usd" && "$cost_usd" != "0" && "$cost_usd" != "null" ]]; then
-            local cost_millicents
-            cost_millicents=$(echo "$cost_usd" | awk '{printf "%.0f", $1 * 100000}' 2>/dev/null || echo "0")
-            LOOP_COST_MILLICENTS=$(( ${LOOP_COST_MILLICENTS:-0} + ${cost_millicents:-0} ))
-        else
-            # Estimate cost from tokens when Claude doesn't provide it (rates per million tokens)
-            local total_in total_out
-            total_in=$(( ${input_tok:-0} + ${cache_read:-0} + ${cache_create:-0} ))
-            total_out=${output_tok:-0}
-            local cost=0
-            case "${MODEL:-${CLAUDE_MODEL:-sonnet}}" in
-                *opus*)   cost=$(awk -v i="$total_in" -v o="$total_out" 'BEGIN{printf "%.6f", (i * 15 + o * 75) / 1000000}') ;;
-                *sonnet*) cost=$(awk -v i="$total_in" -v o="$total_out" 'BEGIN{printf "%.6f", (i * 3 + o * 15) / 1000000}') ;;
-                *haiku*)  cost=$(awk -v i="$total_in" -v o="$total_out" 'BEGIN{printf "%.6f", (i * 0.25 + o * 1.25) / 1000000}') ;;
-                *)       cost=$(awk -v i="$total_in" -v o="$total_out" 'BEGIN{printf "%.6f", (i * 3 + o * 15) / 1000000}') ;;
-            esac
-            cost_millicents=$(echo "$cost" | awk '{printf "%.0f", $1 * 100000}' 2>/dev/null || echo "0")
-            LOOP_COST_MILLICENTS=$(( ${LOOP_COST_MILLICENTS:-0} + ${cost_millicents:-0} ))
-        fi
-    else
-        # Fallback: regex-based parsing for non-JSON output
-        local input_tok output_tok
-        input_tok=$(grep -oE 'input[_ ]tokens?[: ]+[0-9,]+' "$log_file" 2>/dev/null | tail -1 | grep -oE '[0-9,]+' | tr -d ',' || echo "0")
-        output_tok=$(grep -oE 'output[_ ]tokens?[: ]+[0-9,]+' "$log_file" 2>/dev/null | tail -1 | grep -oE '[0-9,]+' | tr -d ',' || echo "0")
-
-        LOOP_INPUT_TOKENS=$(( LOOP_INPUT_TOKENS + ${input_tok:-0} ))
-        LOOP_OUTPUT_TOKENS=$(( LOOP_OUTPUT_TOKENS + ${output_tok:-0} ))
-    fi
-}
-
 # ─── JSON→Text Extraction ──────────────────────────────────────────────────
 # Extract plain text from Claude's --output-format json response.
 # Handles: valid JSON arrays, malformed JSON, non-JSON output, empty output.
@@ -693,7 +665,7 @@ write_loop_tokens() {
     local tmp_file
     tmp_file=$(mktemp "${token_file}.XXXXXX" 2>/dev/null || mktemp)
     # shellcheck disable=SC2064
-    trap "rm -f '$tmp_file'" RETURN
+    trap "rm -f '$tmp_file'; trap - RETURN" RETURN
     cat > "$tmp_file" <<TOKJSON
 {"input_tokens":${LOOP_INPUT_TOKENS},"output_tokens":${LOOP_OUTPUT_TOKENS},"cost_usd":${cost_usd},"iterations":${ITERATION:-0}}
 TOKJSON
@@ -893,7 +865,11 @@ git_auto_commit() {
         return 1
     fi
 
-    git -C "$work_dir" commit -m "loop: iteration $ITERATION — autonomous progress" --no-verify 2>/dev/null || return 1
+    local err
+    err="$(git -C "$work_dir" commit -q -m "loop: iteration $ITERATION — autonomous progress" --no-verify 2>&1 >/dev/null)" || {
+        printf '%s\n' "$err" | head -n 5 | sed 's/^/  auto-commit failed: /'
+        return 1
+    }
     return 0
 }
 
@@ -1063,7 +1039,10 @@ run_test_gate() {
         local duration=$(( $(date +%s) - start_ts ))
 
         if [[ "$exit_code" -ne 0 ]]; then
-            tg_judge "$active_test_cmd" "$exit_code" "$test_log" "$test_timeout" 1 || all_passed=false
+            tg_judge "$active_test_cmd" "$exit_code" "$test_log" "$test_timeout" 1 || {
+                all_passed=false
+                tg_show_block "$test_log"
+            }
         fi
         test_results=$(tg_record "$test_results" "$active_test_cmd" "$exit_code" "$duration")
         combined_output+="$(cat "$test_log" 2>/dev/null)"$'\n'
@@ -1294,6 +1273,7 @@ AUDIT_PROMPT
     else
         AUDIT_RESULT="$(grep -v '^$' "$audit_log" | tail -20 | head -10 2>/dev/null || echo "Audit returned no output")"
         echo -e "  ${YELLOW}⚠${RESET} Audit: issues found"
+        printf '%s\n' "$AUDIT_RESULT" | head -n 10 | cut -c1-300 | sed 's/^/    audit: /'
     fi
 }
 
@@ -1319,6 +1299,8 @@ run_quality_gates() {
     if ! git -C "$PROJECT_ROOT" diff --quiet 2>/dev/null || \
        ! git -C "$PROJECT_ROOT" diff --cached --quiet 2>/dev/null; then
         gate_failures+=("uncommitted changes present")
+        # Name what is dirty, or the job log only says that something is (#8626 runs).
+        git -C "$PROJECT_ROOT" status --short --untracked-files=no 2>&1 | head -n 10 | sed 's/^/    dirty: /' || true
     fi
 
     # Gate 3: No TODO/FIXME/HACK/XXX in new source code
@@ -1837,6 +1819,11 @@ setup_worktrees() {
             return 1
         }
 
+        if declare -F sw_env_hydrate >/dev/null; then
+            # Restore only: PROJECT_ROOT may be a pipeline worktree whose HEAD holds agent commits, so
+            # its recipe is not a reviewed one. The pipeline already built the environment there.
+            sw_env_hydrate "$PROJECT_ROOT" "$wt_path" --restore-only --quiet >&2 || true
+        fi
         success "Worktree: agent-${i} → $wt_path"
     done
 }
@@ -1868,12 +1855,11 @@ set -euo pipefail
 
 AGENT_NUM="__AGENT_NUM__"
 TOTAL_AGENTS="__TOTAL_AGENTS__"
-WORK_DIR="__WORK_DIR__"
-LOG_DIR="__LOG_DIR__"
 MAX_ITERATIONS="__MAX_ITERATIONS__"
-GOAL="__GOAL__"
-TEST_CMD="__TEST_CMD__"
-CLAUDE_FLAGS="__CLAUDE_FLAGS__"
+# WORK_DIR, LOG_DIR, SCRIPT_DIR, SW_AGENT_EXEC, GOAL, TEST_CMD and CLAUDE_FLAGS come from a file
+# written with printf %q: the goal is issue text and must never be pasted into this script.
+# shellcheck source=/dev/null
+source "${BASH_SOURCE[0]%.sh}.vars"
 
 CYAN='\033[38;2;0;212;255m'
 GREEN='\033[38;2;74;222;128m'
@@ -2019,18 +2005,19 @@ WORKEREOF
     sed_i "s|__TOTAL_AGENTS__|${total_agents}|g" "$worker_script"
     sed_i "s|__MAX_ITERATIONS__|${MAX_ITERATIONS}|g" "$worker_script"
     sed_i "s|__SLEEP_BETWEEN_ITERATIONS__|$(_config_get_int "loop.sleep_between_iterations" 2 2>/dev/null || echo 2)|g" "$worker_script"
-    # Paths and commands may contain sed-special chars — use awk
-    awk -v val="$wt_path" '{gsub(/__WORK_DIR__/, val); print}' "$worker_script" > "${worker_script}.tmp" \
-        && mv "${worker_script}.tmp" "$worker_script"
-    awk -v val="$LOG_DIR" '{gsub(/__LOG_DIR__/, val); print}' "$worker_script" > "${worker_script}.tmp" \
-        && mv "${worker_script}.tmp" "$worker_script"
+    # Values go in a sourced file, each quoted with printf %q, never substituted into the script:
+    # the goal is issue text (a "$(...)" in it ran as code), and awk's gsub also expands "&".
+    {
+        printf 'WORK_DIR=%q\n' "$wt_path"
+        printf 'LOG_DIR=%q\n' "$LOG_DIR"
+        printf 'SCRIPT_DIR=%q\n' "$SCRIPT_DIR"
+        printf 'SW_AGENT_EXEC=%q\n' "$SW_AGENT_EXEC"
+        printf 'GOAL=%q\n' "$GOAL"
+        printf 'TEST_CMD=%q\n' "$TEST_CMD"
+        printf 'CLAUDE_FLAGS=%q\n' "$claude_flags"
+    } > "${worker_script%.sh}.vars"
+    # __SCRIPT_DIR__ is a trusted install path; it stays a template placeholder for the source line.
     awk -v val="$SCRIPT_DIR" '{gsub(/__SCRIPT_DIR__/, val); print}' "$worker_script" > "${worker_script}.tmp" \
-        && mv "${worker_script}.tmp" "$worker_script"
-    awk -v val="$TEST_CMD" '{gsub(/__TEST_CMD__/, val); print}' "$worker_script" > "${worker_script}.tmp" \
-        && mv "${worker_script}.tmp" "$worker_script"
-    awk -v val="$claude_flags" '{gsub(/__CLAUDE_FLAGS__/, val); print}' "$worker_script" > "${worker_script}.tmp" \
-        && mv "${worker_script}.tmp" "$worker_script"
-    awk -v val="$GOAL" '{gsub(/__GOAL__/, val); print}' "$worker_script" > "${worker_script}.tmp" \
         && mv "${worker_script}.tmp" "$worker_script"
     chmod +x "$worker_script"
     echo "$worker_script"
@@ -2175,8 +2162,8 @@ run_single_agent_loop() {
         # Restart: state already reset by run_loop_with_restarts, skip init
         # Restore environment variables for clean iteration state
         [[ -n "$SAVED_CLAUDE_MODEL" ]] && export CLAUDE_MODEL="$SAVED_CLAUDE_MODEL"
-        # Reset context exhaustion counter for this session (it tracks restarts WITHIN a single session)
-        CONTEXT_RESTART_COUNT=0
+        # CONTEXT_RESTART_COUNT is not reset here: it bounds context restarts across the whole run,
+        # otherwise a log that keeps matching the exhaustion patterns restarts forever.
         info "Session restart ${RESTART_COUNT}/${MAX_RESTARTS} — fresh context, reading progress"
     elif $RESUME; then
         resume_state
@@ -2438,6 +2425,7 @@ ${GOAL}"
             # 2. Check for uncommitted changes (quality gate)
             if ! git -C "$PROJECT_ROOT" diff --quiet 2>/dev/null; then
                 echo -e "  ${YELLOW}⚠${RESET} Uncommitted changes detected"
+                git -C "$PROJECT_ROOT" diff --stat 2>&1 | head -n 10 | sed 's/^/    dirty: /' || true
                 verification_passed=false
             fi
 
@@ -2466,8 +2454,10 @@ ${GOAL}"
         if ! git -C "$PROJECT_ROOT" diff --quiet 2>/dev/null || \
            ! git -C "$PROJECT_ROOT" diff --cached --quiet 2>/dev/null || \
            [[ -n "$(git -C "$PROJECT_ROOT" ls-files --others --exclude-standard 2>/dev/null | head -1)" ]]; then
-            git -C "$PROJECT_ROOT" add -A 2>/dev/null || true
-            git -C "$PROJECT_ROOT" commit -m "loop: iteration $ITERATION — post-audit cleanup" --no-verify 2>/dev/null || true
+            local _pa_err
+            _pa_err="$( { git -C "$PROJECT_ROOT" add -A && git -C "$PROJECT_ROOT" commit -q \
+                -m "loop: iteration $ITERATION — post-audit cleanup" --no-verify; } 2>&1 >/dev/null)" ||
+                printf '%s\n' "$_pa_err" | head -n 5 | sed 's/^/  post-audit commit failed: /'
         fi
 
         # Quality gates (automated checks)
@@ -2584,6 +2574,9 @@ HUMAN FEEDBACK (received after iteration $ITERATION): $human_msg"
     write_state
     write_progress
     show_summary
+    # Every successful path returns 0 above; leaving the loop here (max iterations, circuit
+    # breaker, stuckness, context restart) is not a success, and the build stage trusts the code.
+    [[ "$STATUS" == "complete" ]]
 }
 
 # ─── Session Restart Wrapper ─────────────────────────────────────────────────
@@ -2600,7 +2593,13 @@ run_loop_with_restarts() {
 
         # Context exhaustion: treat as restart, not failure (unless restart limit hit)
         if [[ "$STATUS" == "context_exhaustion_restart" ]]; then
-            if [[ "$CONTEXT_RESTART_COUNT" -lt "$CONTEXT_RESTART_LIMIT" ]]; then
+            local _ctx_cap
+            _ctx_cap=$(_smart_int "loop.hard_restart_cap" 5)
+            if [[ "$RESTART_COUNT" -ge "$_ctx_cap" ]]; then
+                warn "Hard restart cap ($_ctx_cap) reached — failing build"
+                return "$loop_exit"
+            fi
+            if [[ "$CONTEXT_RESTART_COUNT" -le "$CONTEXT_RESTART_LIMIT" ]]; then
                 RESTART_COUNT=$(( RESTART_COUNT + 1 ))
                 if type emit_event >/dev/null 2>&1; then
                     emit_event "loop.restart" "restart=$RESTART_COUNT" "reason=context_exhaustion" "context_restart=$CONTEXT_RESTART_COUNT" "iteration=$ITERATION"

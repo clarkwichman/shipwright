@@ -17,7 +17,7 @@
 # ╚═══════════════════════════════════════════════════════════════════════════╝
 set -euo pipefail
 
-VERSION="4.0.0"
+VERSION="4.1.0"
 
 # Module guard
 [[ -n "${_ROOT_CAUSE_LOADED:-}" ]] && return 0; _ROOT_CAUSE_LOADED=1
@@ -130,7 +130,7 @@ rootcause_analyze_error_log() {
 
     local tmp_dir
     tmp_dir=$(mktemp -d) || return 1
-    trap "rm -rf '$tmp_dir'" RETURN
+    trap "rm -rf '$tmp_dir'; trap - RETURN" RETURN
 
     # Analyze each error entry and collect classifications
     local classifications="$tmp_dir/classifications.json"

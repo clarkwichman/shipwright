@@ -26,6 +26,9 @@ export GOAL="Test goal"
 
 mkdir -p "$ARTIFACTS_DIR"
 mkdir -p "$PROJECT_ROOT"
+# Test commands run in a sandbox clone of the checkout (lib/test-sandbox.sh), so it is a git repo.
+(cd "$PROJECT_ROOT" && git init -q && echo x > README && git add README \
+    && GIT_CONFIG_GLOBAL=/dev/null git -c user.name=t -c user.email=t@t commit -q -m init)
 
 # Provide stubs (redirect to /dev/null so result=$(...) captures only the echoed value)
 info() { :; }
@@ -97,6 +100,38 @@ cd "$PROJECT_ROOT"
 result=$(run_new_function_test_check 2>/dev/null)
 assert_eq "No new functions in diff returns 0" "0" "$result"
 cd - >/dev/null
+
+NEW_FN_DIFF="$TEST_TEMP_DIR/new-fn.diff"
+NEW_TEST_DIFF="$TEST_TEMP_DIR/new-test.diff"
+printf '%s\n' 'diff --git a/scripts/lib/x.sh b/scripts/lib/x.sh' '--- a/scripts/lib/x.sh' '+++ b/scripts/lib/x.sh' '@@ -1 +1,2 @@' '+helper_fn() {' > "$NEW_FN_DIFF"
+cat "$NEW_FN_DIFF" > "$NEW_TEST_DIFF"
+printf '%s\n' 'diff --git a/scripts/sw-x-test.sh b/scripts/sw-x-test.sh' 'new file mode 100755' '--- /dev/null' '+++ b/scripts/sw-x-test.sh' '@@ -0,0 +1 @@' '+echo ok' >> "$NEW_TEST_DIFF"
+# shellcheck disable=SC2329  # git and warn are called by run_new_function_test_check
+new_fn_check() { # diff-file; a real-looking warn on stdout, as helpers.sh has it
+    ( _diff="$1"; git() { cat "$_diff"; }; warn() { echo "WARN $*"; }; run_new_function_test_check 2>/dev/null )
+}
+assert_eq "a new function with no test file counts as untested (stdout is only the count)" "1" "$(new_fn_check "$NEW_FN_DIFF")"
+assert_eq "a newly added test file (--- /dev/null) counts as a test change" "0" "$(new_fn_check "$NEW_TEST_DIFF")"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# run_negative_prompting — advisory: a pessimist's [Critical] never fails the gate
+# ═══════════════════════════════════════════════════════════════════════════════
+print_test_section "run_negative_prompting"
+
+# shellcheck disable=SC2329  # git, claude_run_json and emit_event are called by run_negative_prompting
+neg_check() { # review-text -> "rc=<status> events=<emitted>"
+    (
+        _review="$1"; _events="$TEST_TEMP_DIR/neg-events"; : > "$_events"
+        git() { echo "scripts/lib/x.sh"; }
+        claude_run_json() { printf '%s\n' "$_review" > "$1"; }
+        emit_event() { echo "$1 $3" >> "$_events"; }
+        rc=0; run_negative_prompting >/dev/null 2>&1 || rc=$?
+        echo "rc=$rc events=$(tr '\n' ' ' < "$_events" | sed 's/ $//')"
+    )
+}
+assert_eq "critical concerns are advisory: passes and records the count" "rc=0 events=quality.negative_concerns critical=2" \
+    "$(neg_check "$(printf '## [Critical]\n**1. x**\n- [Critical] y\n## [Concern]\n- z')")"
+assert_eq "no critical concerns passes with no event" "rc=0 events=" "$(neg_check "- [Minor] nit")"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # run_atomic_write_check

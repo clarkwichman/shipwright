@@ -6,6 +6,12 @@ SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-exec.sh"
 # Test commands run without credentials (#8608).
 # shellcheck source=lib/test-gate-env.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-gate-env.sh"
+# shellcheck source=lib/test-sandbox.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-sandbox.sh"
+# shellcheck source=lib/claude-usage.sh
+source "$(dirname "${BASH_SOURCE[0]}")/claude-usage.sh"
+# shellcheck source=lib/repo-model.sh
+source "$(dirname "${BASH_SOURCE[0]}")/repo-model.sh"
 [[ -n "${_PIPELINE_STAGES_REVIEW_LOADED:-}" ]] && return 0
 _PIPELINE_STAGES_REVIEW_LOADED=1
 
@@ -229,6 +235,17 @@ ${conventions}
         fi
     fi
 
+    # Governance checklist: the ADRs, policies and standards this change touches (ADR-0010)
+    if type governance_review_checklist >/dev/null 2>&1; then
+        local governance_checklist
+        governance_checklist="$(governance_review_checklist)"
+        if [[ -n "$governance_checklist" ]]; then
+            review_prompt+="
+${governance_checklist}
+"
+        fi
+    fi
+
     # ── Constitutional AI: deterministic principle-based checks ──
     if type constitutional_load >/dev/null 2>&1; then
         if constitutional_load 2>/dev/null; then
@@ -295,6 +312,17 @@ ${_review_skills}
             review_prompt+="
 ## Review Skill Guidance (${INTELLIGENCE_ISSUE_TYPE:-backend} issue)
 ${_review_skills}
+"
+        fi
+    fi
+
+    # Repository world model (ADR-0016): who outside the diff depends on the code it edits.
+    if type repo_model_impact_section >/dev/null 2>&1; then
+        local _review_impact
+        _review_impact="$(repo_model_impact_section "$diff_file")"
+        if [[ -n "$_review_impact" ]]; then
+            review_prompt+="
+${_review_impact}
 "
         fi
     fi
@@ -369,8 +397,8 @@ For each gap found:
 If all requirements are met, write: \"Spec compliance: PASS — all planned tasks implemented.\"
 "
             spec_prompt=$(guard_prompt_size "spec-review" "$spec_prompt")
-            "$SW_AGENT_EXEC" claude "${review_args[@]}" "$spec_prompt" < /dev/null > "$spec_review_file" 2>"${ARTIFACTS_DIR}/.claude-tokens-spec-review.log" || true
-            parse_claude_tokens "${ARTIFACTS_DIR}/.claude-tokens-spec-review.log"
+            claude_run_json "$spec_review_file" "${ARTIFACTS_DIR}/.claude-usage-spec-review.json" \
+                "${ARTIFACTS_DIR}/.claude-tokens-spec-review.log" "${review_args[@]}" "$spec_prompt" || true
 
             if [[ -s "$spec_review_file" ]]; then
                 local spec_gaps
@@ -389,12 +417,14 @@ If all requirements are met, write: \"Spec compliance: PASS — all planned task
         fi
     fi
 
-    "$SW_AGENT_EXEC" claude "${review_args[@]}" "$review_prompt" < /dev/null > "$review_file" 2>"${ARTIFACTS_DIR}/.claude-tokens-review.log" || true
-    parse_claude_tokens "${ARTIFACTS_DIR}/.claude-tokens-review.log"
+    claude_run_json "$review_file" "${ARTIFACTS_DIR}/.claude-usage-review.json" \
+        "${ARTIFACTS_DIR}/.claude-tokens-review.log" "${review_args[@]}" "$review_prompt" || true
 
     if [[ ! -s "$review_file" ]]; then
-        warn "Review produced no output — check ${ARTIFACTS_DIR}/.claude-tokens-review.log for errors"
-        return 0
+        # No output means the review never happened (auth error, refusal, timeout, max turns):
+        # that is a failed stage, never a clean review.
+        error "Review produced no output — check ${ARTIFACTS_DIR}/.claude-tokens-review.log for errors"
+        return 1
     fi
 
     # Extract severity counts — try JSON structure first, then grep fallback
@@ -857,7 +887,7 @@ stage_compound_quality() {
         total=$((total + 1))
         info "Running negative test pass..."
         if [[ -n "${TEST_CMD:-}" ]]; then
-            if ( sw_test_gate_scrub && eval "$TEST_CMD" ) >> "$compound_log" 2>&1; then
+            if test_sandbox_run "${PROJECT_ROOT:-$PWD}" "$TEST_CMD" >> "$compound_log" 2>&1; then
                 pass_count=$((pass_count + 1))
                 success "Negative test pass passed"
             else

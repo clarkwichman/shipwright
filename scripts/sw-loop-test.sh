@@ -8,6 +8,9 @@ trap 'echo "ERROR: $BASH_SOURCE:$LINENO exited with status $?" >&2' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/test-helpers.sh"
 sw_test_isolate
+# The real loops below would sleep 2 s between iterations; on macOS CI that put the suite at
+# 292-301 s against the 300 s per-suite limit. The pause is not under test, so skip it.
+export SHIPWRIGHT_LOOP_SLEEP_BETWEEN_ITERATIONS=0
 
 setup_env() {
     mkdir -p "$TEST_TEMP_DIR/home/.shipwright"
@@ -147,6 +150,19 @@ if [[ $rc -ne 0 ]]; then
 else
     assert_fail "No arguments exits non-zero" "expected failure, got exit 0"
 fi
+
+# --goal-file keeps the goal out of argv (#8711); a missing, empty or doubled goal is refused.
+output=$(bash "$SCRIPT_DIR/sw-loop.sh" --goal-file "$TEST_TEMP_DIR/no-such-goal.md" 2>&1) && rc=0 || rc=$?
+assert_eq "--goal-file with a missing file exits 1" "1" "$rc"
+assert_contains "--goal-file with a missing file says why" "$output" "--goal-file needs a readable file"
+: > "$TEST_TEMP_DIR/empty-goal.md"
+output=$(bash "$SCRIPT_DIR/sw-loop.sh" --goal-file "$TEST_TEMP_DIR/empty-goal.md" 2>&1) && rc=0 || rc=$?
+assert_contains "--goal-file with an empty file is refused" "$output" "--goal-file is empty"
+echo "Fix it" > "$TEST_TEMP_DIR/goal.md"
+output=$(bash "$SCRIPT_DIR/sw-loop.sh" "Other goal" --goal-file "$TEST_TEMP_DIR/goal.md" 2>&1) && rc=0 || rc=$?
+assert_contains "a goal given twice is refused" "$output" "Give the goal once"
+output=$(bash "$SCRIPT_DIR/sw-loop.sh" --goal-file "$TEST_TEMP_DIR/goal.md" "Other goal" 2>&1) && rc=0 || rc=$?
+assert_contains "a positional goal after --goal-file is refused" "$output" "Unexpected argument"
 
 # ─── Test 5: Script uses set -euo pipefail ──────────────────────────────────
 echo ""
@@ -294,7 +310,9 @@ else
 fi
 
 # ─── Test 12: Token accumulation parses JSON ────────────────────────────────
-if grep -q 'jq.*usage.input_tokens' "$SCRIPT_DIR/sw-loop.sh"; then
+# Behaviour is covered by sw-lib-claude-usage-test.sh; this checks sw-loop loads the parser.
+if grep -q 'usage.input_tokens' "$SCRIPT_DIR/lib/claude-usage.sh" \
+    && grep -q 'source "$SCRIPT_DIR/lib/claude-usage.sh"' "$SCRIPT_DIR/sw-loop.sh"; then
     assert_pass "accumulate_loop_tokens parses JSON usage"
 else
     assert_fail "accumulate_loop_tokens parses JSON usage"
@@ -637,18 +655,33 @@ exit 0
 CLAUDE_EOF
     chmod +x "$TEST_TEMP_DIR/bin/claude"
 
+    max_rc=0
     output=$(env PATH="$TEST_TEMP_DIR/bin:/usr/local/bin:/usr/bin:/bin" HOME="$TEST_TEMP_DIR/home" NO_GITHUB=true \
         bash "$SCRIPT_DIR/sw-loop.sh" \
         --repo "$TEST_TEMP_DIR/repo" \
         "Never finish" \
         --max-iterations 3 \
-        --test-cmd "true" \
+        --test-cmd "false" \
         --local \
-        --no-auto-extend \
-        2>&1) || true
+        2>&1) || max_rc=$?
 
-    if echo "$output" | grep >/dev/null -iE "max iteration|iteration.*3|Max iterations"; then
-        assert_pass "Loop stops at max iterations"
+    # The build stage trusts the exit code: hitting the cap with failing tests is a failure.
+    if [[ "$max_rc" -ne 0 ]]; then
+        assert_pass "Loop exits non-zero when it stops at max iterations"
+    else
+        assert_fail "Loop exits non-zero when it stops at max iterations" "exit code was 0"
+    fi
+    if echo "$output" | grep >/dev/null -E "Iterations: 4/3|Iteration 4"; then
+        assert_fail "Loop runs at most --max-iterations iterations" "a fourth iteration ran"
+    else
+        assert_pass "Loop runs at most --max-iterations iterations"
+    fi
+
+    # No --no-auto-extend: an explicit --max-iterations is a hard cap even while tests fail.
+    if echo "$output" | grep >/dev/null "Auto-extending"; then
+        assert_fail "Explicit --max-iterations is a hard cap" "the loop auto-extended past --max-iterations 3"
+    elif echo "$output" | grep >/dev/null -iE "max iteration|iteration.*3|Max iterations"; then
+        assert_pass "Loop stops at an explicit --max-iterations without auto-extending"
     else
         assert_fail "Loop respects max-iterations" "expected iteration limit message"
     fi

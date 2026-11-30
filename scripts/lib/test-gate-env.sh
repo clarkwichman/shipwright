@@ -112,7 +112,7 @@ _sw_refuse_creds_in_config() {
 
 _sw_scrub_github_creds() {
     unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
-        SHIPWRIGHT_FLEET_TOKEN SHIPWRIGHT_FLEET_TOKEN_FILE
+        SHIPWRIGHT_FLEET_TOKEN SHIPWRIGHT_FLEET_TOKEN_FILE SHIPWRIGHT_PUSH_TOKEN
     # Everything that needs no I/O first, so a later failure still leaves the shell locked down.
     # An empty value resets each saved header or helper (global scope first).
     export GIT_TERMINAL_PROMPT=0 GH_CONFIG_DIR=/nonexistent/sw-no-gh-config
@@ -161,6 +161,18 @@ sw_test_gate_scrub() {
     fi
     export SHIPWRIGHT_IN_TEST_GATE=1
     unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+    # The pipeline's own run state is not the project's: a suite that inherits ARTIFACTS_DIR writes into
+    # the trusted checkout (read-only under the jail), and SW_REQUIRE_CI or ISSUE_NUMBER change what
+    # the code under test does. Tests see the environment they see on a developer machine.
+    unset ARTIFACTS_DIR ISSUE_NUMBER ISSUE_LABELS COMPLETED_STAGES PIPELINE_JOB_ID SHIPWRIGHT_PIPELINE_ID \
+        PIPELINE_ATTEMPTS PREDICTED_COST PREDICTED_ITERATIONS SW_TG_LOCKED_TESTS SW_REQUIRE_CI \
+        CLAUDE_MODEL EFFORT_LEVEL_OVERRIDE FALLBACK_MODEL_OVERRIDE
+    # Every PIPELINE_* and SW_LOOP_* variable is run state too: PIPELINE_FALLBACK_MODEL adds
+    # --fallback-model to the build flags that sw-lib-models-test checks (run 46105916704).
+    local _v
+    for _v in $(compgen -e); do
+        case "$_v" in PIPELINE_* | SW_LOOP_*) unset "$_v" ;; esac
+    done
     _sw_scrub_github_creds || return 1
     # Empty temp dirs for gh and for the Claude CLI, removed when the subshell exits.
     local tmp_gh tmp_claude
@@ -172,6 +184,30 @@ sw_test_gate_scrub() {
 }
 
 # sw_test_gate_env <cmd> [args...] — run cmd without credentials; returns its exit status.
+# While SW_TEST_JAIL names a test sandbox (lib/test-sandbox.sh, ADR-0011), cmd also runs under the
+# OS write jail for that sandbox, so it can write nothing outside it.
 sw_test_gate_env() {
+    if [[ -n "${SW_TEST_JAIL:-}" ]]; then
+        # shellcheck source=lib/test-sandbox.sh
+        source "$(dirname "${BASH_SOURCE[0]}")/test-sandbox.sh" || return 126
+        ( sw_test_gate_scrub && test_sandbox_jail "$SW_TEST_JAIL" "$@" )
+        return
+    fi
     ( sw_test_gate_scrub && "$@" )
+}
+
+# sw_test_gate_run CMD [args...] — run the shell command string CMD (a configured test command, never
+# issue, PR or model text) like sw_test_gate_env: the string goes to a script file, so it is neither
+# eval'd nor passed to `bash -c`. args become $1, $2, ... of that script.
+sw_test_gate_run() {
+    local cmd="$1" f rc=0
+    shift
+    # Jailed, the script lives in the sandbox's own tmp, beside everything else the run may touch.
+    local dir="${TMPDIR:-/tmp}"
+    [[ -n "${SW_TEST_JAIL:-}" && -d "${SW_TEST_JAIL%/repo}/tmp" ]] && dir="${SW_TEST_JAIL%/repo}/tmp"
+    f=$(mktemp "$dir/sw-test-cmd.XXXXXX") || return 1
+    printf '%s\n' "$cmd" > "$f" || { rm -f "$f"; return 1; }
+    sw_test_gate_env bash "$f" "$@" || rc=$?
+    rm -f "$f"
+    return "$rc"
 }

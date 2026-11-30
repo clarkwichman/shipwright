@@ -7,7 +7,7 @@
 _ADAPTIVE_TIMEOUT_LOADED=1
 
 # Module version for debugging
-VERSION="4.0.0"
+VERSION="4.1.0"
 
 # ─── Configuration ──────────────────────────────────────────────────────────
 
@@ -24,6 +24,7 @@ _timeout_default() {
         review)         echo 600 ;;
         compound_quality) echo 900 ;;
         pr)             echo 120 ;;
+        steward)        echo 4200 ;;
         merge)          echo 120 ;;
         deploy)         echo 300 ;;
         validate)       echo 300 ;;
@@ -155,7 +156,7 @@ timeout_record() {
     # Atomic write (mktemp + mv pattern for safety under pipefail)
     local tmpfile
     tmpfile=$(mktemp) || return 1
-    trap "rm -f '$tmpfile'" RETURN
+    trap "rm -f '$tmpfile'; trap - RETURN" RETURN
 
     # Append new entry and existing data
     {
@@ -245,7 +246,7 @@ timeout_report() {
     printf "│  %s\n" "$(printf '%.0s─' {1..80})"
 
     # List of all known stages
-    local stages=(intake plan design build test review compound_quality pr merge deploy validate monitor)
+    local stages=(intake plan design build test review compound_quality pr steward merge deploy validate monitor)
 
     for stage in "${stages[@]}"; do
         local default_timeout

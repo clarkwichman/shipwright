@@ -6,7 +6,22 @@ SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-exec.sh"
 # Test commands run without credentials (#8608).
 # shellcheck source=lib/test-gate-env.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-gate-env.sh"
+# Patch handoff (#8706): the build agent works in a disposable clone and only a judged patch comes
+# back. On by default; SW_PATCH_HANDOFF=false turns it off (the old shared-checkout build).
+# shellcheck source=lib/patch-handoff.sh
+source "$(dirname "${BASH_SOURCE[0]}")/patch-handoff.sh"
+# shellcheck source=lib/test-sandbox.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-sandbox.sh"
+# Prompt-injection defenses for issue text (trust boundary).
+# shellcheck source=lib/untrusted.sh
+source "$(dirname "${BASH_SOURCE[0]}")/untrusted.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/models.sh"
+# shellcheck source=lib/acceptance-tests.sh
+source "$(dirname "${BASH_SOURCE[0]}")/acceptance-tests.sh"
+# shellcheck source=lib/repo-model.sh
+source "$(dirname "${BASH_SOURCE[0]}")/repo-model.sh"
+# shellcheck source=lib/claude-usage.sh
+source "$(dirname "${BASH_SOURCE[0]}")/claude-usage.sh"
 [[ -n "${_PIPELINE_STAGES_BUILD_LOADED:-}" ]] && return 0
 _PIPELINE_STAGES_BUILD_LOADED=1
 
@@ -53,119 +68,241 @@ _pipeline_claude_flags() {
         flags+=("--fallback-model" "$_fallback")
     fi
 
+    # Repository world model tools (ADR-0016): nothing when SHIPWRIGHT_REPO_MODEL=off.
+    local _rm_flag
+    for _rm_flag in $(repo_model_mcp_flags); do flags+=("$_rm_flag"); done
+
     echo "${flags[*]}"
 }
 
+# _pipeline_test_cmd — the project's test command: TEST_CMD, the test stage config, else auto-detected.
+_pipeline_test_cmd() {
+    local test_cmd="${TEST_CMD:-}"
+    if [[ -z "$test_cmd" && -n "${PIPELINE_CONFIG:-}" ]]; then
+        test_cmd=$(jq -r --arg id "test" '(.stages[] | select(.id == $id) | .config.test_cmd) // .defaults.test_cmd // ""' "$PIPELINE_CONFIG" 2>/dev/null) || true
+        [[ "$test_cmd" == "null" ]] && test_cmd=""
+    fi
+    [[ -z "$test_cmd" ]] && test_cmd=$(detect_test_cmd 2>/dev/null || true)
+    printf '%s' "$test_cmd"
+}
+
+# stage_test_first — spec-first acceptance tests (ADR-0015, lib/acceptance-tests.sh). Returns 1 only
+# in enforce mode when no proven-red tests could be written; the caller stops the pipeline then.
 stage_test_first() {
     CURRENT_STAGE_ID="test_first"
-    info "Generating tests from requirements (TDD mode)"
+    local mode test_cmd
+    mode=$(acceptance_mode)
+    [[ "$mode" == "off" ]] && return 0
+    test_cmd=$(_pipeline_test_cmd)
+    if [[ -z "$test_cmd" ]]; then
+        warn "Acceptance tests skipped: no test command found (set TEST_CMD or the test stage's test_cmd)"
+        emit_event "acceptance.skipped" "issue=${ISSUE_NUMBER:-0}" "reason=no_test_cmd" 2>/dev/null || true
+        return 0
+    fi
+    info "Spec-first: turning the issue into acceptance tests that must fail before implementation"
+    if acceptance_generate "$test_cmd"; then
+        return 0
+    fi
+    if [[ "$mode" == "warn" ]]; then
+        warn "No proven-red acceptance tests (warn mode): building without an acceptance gate"
+        return 0
+    fi
+    error "No acceptance tests could be proven red for the right reason; see ${ARTIFACTS_DIR}/acceptance-red.log"
+    return 1
+}
 
-    local plan_file="${ARTIFACTS_DIR}/plan.md"
-    local goal_file="${PROJECT_ROOT}/.claude/goal.md"
-    local requirements=""
-    if [[ -f "$plan_file" ]]; then
-        requirements=$(cat "$plan_file" 2>/dev/null || true)
-    elif [[ -f "$goal_file" ]]; then
-        requirements=$(cat "$goal_file" 2>/dev/null || true)
-    else
-        requirements="${GOAL:-}: ${ISSUE_BODY:-}"
+# ── Tournament mode (shipwright tournament) ─────────────────────────────────
+# N independent attempts; a cross-test matrix, a per-issue rubric and a blind group-wise judge pick
+# one patch. Under patch handoff (the default, ADR-0011) the whole tournament runs in a disposable
+# clone without credentials, and the winner reaches the trusted checkout only as a judged patch,
+# exactly like a single build loop. With SW_PATCH_HANDOFF=false it runs in the checkout and the
+# winner is fast-forwarded onto the pipeline branch.
+# On when PIPELINE_ATTEMPTS (or .defaults.attempts in the pipeline config) is 2 to 5 and the
+# pipeline knows a test command: the tournament gates every attempt on the repository's tests.
+_build_tournament_attempts() {
+    local n="${PIPELINE_ATTEMPTS:-}"
+    if [[ -z "$n" && -n "${PIPELINE_CONFIG:-}" && -f "${PIPELINE_CONFIG}" ]]; then
+        n=$(jq -r '.defaults.attempts // empty' "$PIPELINE_CONFIG" 2>/dev/null || true)
+    fi
+    case "$n" in
+        2|3|4|5) echo "$n" ;;
+        *) echo "1" ;;
+    esac
+}
+
+# _build_tournament_clone BASE — the tournament's disposable clone (patch handoff). Edits earlier
+# stages left in the trusted checkout are moved into it and committed there, so every attempt starts
+# from them and they are judged with the winner. Prints the clone's path.
+_build_tournament_clone() {
+    local base="$1" tmp dir
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/sw-agent.XXXXXX") || return 1
+    [[ -n "$tmp" && -d "$tmp" ]] || return 1
+    dir="$tmp/repo"
+    if ! handoff_prepare "$PROJECT_ROOT" "$base" "$dir" \
+        || ! handoff_carry_over "$PROJECT_ROOT" "$base" "$dir" "${ARTIFACTS_DIR}/pre-build.patch"; then
+        rm -rf -- "$tmp"
+        return 1
+    fi
+    if [[ -s "${ARTIFACTS_DIR}/pre-build.patch" ]]; then
+        warn "Patch handoff: moved uncommitted edits from earlier stages into the tournament clone (they are judged with the winner)" >&2
+        if ! GIT_AUTHOR_NAME=shipwright-pipeline GIT_AUTHOR_EMAIL=pipeline@shipwright.local \
+            GIT_COMMITTER_NAME=shipwright-pipeline GIT_COMMITTER_EMAIL=pipeline@shipwright.local \
+            _handoff_in "$dir" commit -q --no-verify -m "pre-build edits (carried over)" >&2; then
+            rm -rf -- "$tmp"
+            return 1
+        fi
+    fi
+    printf '%s\n' "$dir"
+}
+
+_build_tournament() {
+    local goal="$1" test_cmd="$2" model="$3" attempts="$4"
+    mkdir -p "$ARTIFACTS_DIR"
+    # Absolute: under patch handoff the tournament runs in another directory.
+    local art
+    art=$(cd "$ARTIFACTS_DIR" && pwd) || return 1
+    local goal_file="$art/tournament-goal.md"
+    local report="$art/tournament.json"
+    printf '%s\n' "$goal" > "$goal_file"
+    local args=(--goal-file "$goal_file" --test-cmd "$test_cmd" --attempts "$attempts" --model "$model" --format json)
+    [[ -n "${PIPELINE_TOURNAMENT_BUDGET_USD:-}" ]] && args+=(--budget-usd "$PIPELINE_TOURNAMENT_BUDGET_USD")
+    [[ -n "${PIPELINE_SETUP_CMD:-}" ]] && args+=(--setup-cmd "$PIPELINE_SETUP_CMD")
+
+    local base="" dir="" run_dir="$PROJECT_ROOT"
+    if [[ "${SW_PATCH_HANDOFF:-true}" != "false" ]]; then
+        base=$(git -C "$PROJECT_ROOT" rev-parse HEAD) || { error "Patch handoff: no base commit"; return 1; }
+        dir=$(_build_tournament_clone "$base") \
+            || { error "Patch handoff: could not prepare the tournament clone"; return 1; }
+        run_dir="$dir"
+        info "Patch handoff: tournament runs in ${DIM}${dir}${RESET} (base ${base:0:12})"
     fi
 
-    local tdd_prompt="You are writing tests BEFORE implementation (TDD).
+    info "Starting build tournament: ${attempts} parallel attempts, model ${model}"
+    if [[ -n "${ISSUE_NUMBER:-}" ]]; then
+        gh_comment_issue "$ISSUE_NUMBER" "🔨 **Build started** — tournament mode: ${attempts} independent attempts, model: ${model}"
+    fi
+    local rc=0
+    # Under handoff it holds no GitHub or fleet credentials, like the build loop (_build_run_loop).
+    # It runs the sw beside this pipeline, never one from PATH (an older install would run instead).
+    (cd "$run_dir" && _build_run_loop "${SHIPWRIGHT_SW_BIN:-$SCRIPT_DIR/sw}" tournament "${args[@]}") < /dev/null > "${report}.tmp" || rc=$?
+    mv "${report}.tmp" "$report"
 
-Based on the following plan/requirements, generate test files that define the expected behavior. These tests should FAIL initially (since the implementation doesn't exist yet) but define the correct interface and behavior.
+    local winner confidence cost
+    winner=$(jq -r '.selection.winner // empty' "$report" 2>/dev/null || true)
+    confidence=$(jq -r '.selection.confidence // empty' "$report" 2>/dev/null || true)
+    cost=$(jq -r '.costUsd // 0' "$report" 2>/dev/null || echo "0")
+    if [[ -n "$cost" && "$cost" != "0" && "$cost" != "null" ]]; then
+        TOTAL_COST_USD="$cost"
+    fi
+    emit_event "build.tournament" "issue=${ISSUE_NUMBER:-0}" "attempts=$attempts" \
+        "winner=${winner:-none}" "confidence=${confidence:-none}" "cost_usd=${cost:-0}" "exit=$rc"
+    if [[ "$rc" -ne 0 ]]; then
+        [[ -n "$dir" ]] && rm -rf -- "${dir%/repo}"
+        if [[ "$rc" -eq 3 ]]; then
+            echo "tournament_no_winner" > "$ARTIFACTS_DIR/failure-reason.txt" 2>/dev/null || true
+            error "Build tournament: no attempt passed the tests and the judge (see tournament.json)"
+        else
+            error "Build tournament failed (exit $rc)"
+        fi
+        return 1
+    fi
+    info "Build tournament winner: ${winner} (${confidence} confidence, \$${cost})"
+    # The winner was adopted in the clone; it reaches the trusted checkout only as a judged patch.
+    if [[ -n "$dir" ]]; then
+        _build_handoff_return "$dir" "$base" || return 1
+    fi
+}
 
-Requirements:
-${requirements}
+# _stage_test_show_failures LOG — print why the suite failed into the job log. The issue comment shows
+# only the head and tail of the log, which cut the failing suites' sections out; the log artifact is
+# not always reachable. sw-test-all.sh layout: one "━━━ <suite> (…)" section per failing suite.
+_stage_test_show_failures() {
+    local log="$1"
+    [[ -s "$log" ]] || return 0
+    echo "──── failing output (test-results.log) ────"
+    if grep -q '^━━━ ' "$log" 2>/dev/null; then
+        sed "s/$(printf '\033')\[[0-9;]*m//g" "$log" | awk '/^━━━ /{f=1} /^  FAILING SUITES/{f=0} f' | head -n 600 || true
+    else
+        tail -n 200 "$log"
+    fi
+    echo "──── end of failing output ────"
+}
 
-Instructions:
-1. Create test files for each component mentioned in the plan
-2. Tests should verify the PUBLIC interface and expected behavior
-3. Include edge cases and error handling tests
-4. Tests should be runnable with the project's test framework
-5. Mark tests that need implementation with clear TODO comments
-6. Do NOT write implementation code — only tests
+# _build_loop_failure_lines LOG — show why a failed loop stopped: its ERR-trap lines ("ERROR: file:line
+# exited with status N") and its last stderr lines. Agent output never reaches this log (the loop keeps
+# it in its own logs), but the lines are still shown as data, never run.
+_build_loop_failure_lines() {
+    local log="$1" line
+    [[ -s "$log" ]] || return 0
+    while IFS= read -r line; do
+        error "  loop: ${line:0:300}"
+    done < <({ grep -E '^ERROR: ' "$log" | tail -5; tail -n 5 "$log"; } 2>/dev/null | awk '!seen[$0]++')
+}
 
-Output format: For each test file, use a fenced code block with the file path as the language identifier (e.g. \`\`\`tests/auth.test.ts):
-\`\`\`path/to/test.test.ts
-// file content
-\`\`\`
+# _build_run_loop LOOP_SCRIPT ARGS... — runs the loop script (the sw-loop.sh beside this pipeline,
+# never `sw` from PATH). Under patch handoff the loop holds no GitHub or fleet credentials: it works
+# in the agent's clone, and nothing it does there is trusted. The clone has no identity and the global
+# config is hidden, so the loop gets a fixed agent identity; otherwise each of its commits fails and
+# the quality gate sees a dirty tree every iteration (#8626). Only the judged patch reaches the checkout.
+_build_run_loop() {
+    local loop_script="$1"
+    shift
+    # The loop runs as a waited-on background child: bash defers a trap until a foreground child
+    # exits, so an abort (SIGTERM) would otherwise wait for the whole loop. cleanup_on_exit stops it.
+    local rc=0
+    if [[ "${SW_PATCH_HANDOFF:-true}" == "false" ]]; then
+        "$loop_script" "$@" < /dev/null &
+        _PIPELINE_CHILD_PID=$!
+        wait "$_PIPELINE_CHILD_PID" || rc=$?
+        _PIPELINE_CHILD_PID=""
+        return "$rc"
+    fi
+    local _empty_gh
+    _empty_gh=$(mktemp -d "${TMPDIR:-/tmp}/sw-nogh.XXXXXX") || return 1
+    env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_PAT \
+        -u SHIPWRIGHT_FLEET_TOKEN -u SHIPWRIGHT_FLEET_TOKEN_FILE -u SSH_AUTH_SOCK \
+        -u SW_PIPELINE_PUSH_URL -u SHIPWRIGHT_PUSH_TOKEN GH_CONFIG_DIR="$_empty_gh" GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_AUTHOR_NAME=shipwright-agent GIT_AUTHOR_EMAIL=shipwright-agent@localhost \
+        GIT_COMMITTER_NAME=shipwright-agent GIT_COMMITTER_EMAIL=shipwright-agent@localhost \
+        GIT_TERMINAL_PROMPT=0 "$loop_script" "$@" < /dev/null &
+    _PIPELINE_CHILD_PID=$!
+    wait "$_PIPELINE_CHILD_PID" || rc=$?
+    _PIPELINE_CHILD_PID=""
+    rm -rf "$_empty_gh"
+    return "$rc"
+}
 
-Create files in the appropriate project directories (e.g. tests/, __tests__/, src/**/*.test.ts) per project convention."
-
-    local model="${CLAUDE_MODEL:-${MODEL:-sonnet}}"
-    [[ -z "$model" || "$model" == "null" ]] && model="sonnet"
-
-    local output=""
-    local tdd_timeout
-    tdd_timeout=$(_smart_int "timeouts.tdd_generation" 120)
-    output=$(echo "$tdd_prompt" | "$SW_AGENT_EXEC" timeout "$tdd_timeout" claude --print --model "$model" 2>/dev/null) || {
-        warn "TDD test generation failed, falling back to standard build"
+# _build_handoff_return AGENT_DIR BASE — export the agent's work as a patch, judge it, and commit
+# it to the trusted checkout. Any refusal fails the build (fail closed).
+_build_handoff_return() {
+    local dir="$1" base="$2"
+    local patch="${ARTIFACTS_DIR}/agent.patch"
+    mkdir -p "$ARTIFACTS_DIR" "${ARTIFACTS_DIR}/agent-loop-logs"
+    # Loop logs come back as data for humans and token accounting, never into the repo.
+    cp -R "${dir}/.claude/loop-logs/." "${ARTIFACTS_DIR}/agent-loop-logs/" 2>/dev/null || true
+    handoff_export "$dir" "$base" "$PROJECT_ROOT" "$patch" || { error "Patch handoff: export failed"; return 1; }
+    if [[ ! -s "$patch" ]]; then
+        # Nothing changed (for example a self-heal pass that needed no edit): nothing to apply.
+        warn "Patch handoff: the build produced no changes"
+        emit_event "build.patch_empty" "issue=${ISSUE_NUMBER:-0}" "base=$base"
+        rm -rf "$(dirname "$dir")"
+        return 0
+    fi
+    local why
+    if ! why=$(handoff_judge "$patch"); then
+        printf '%s\n' "$why" > "${ARTIFACTS_DIR}/agent.patch.refused"
+        error "Patch handoff: patch refused: $(printf '%s' "$why" | tr '\n' ';')"
+        emit_event "build.patch_refused" "issue=${ISSUE_NUMBER:-0}" "base=$base"
+        return 1
+    fi
+    local sha
+    sha=$(handoff_apply "$PROJECT_ROOT" "$base" "$patch" "build: ${GOAL:-issue ${ISSUE_NUMBER:-}}") || {
+        error "Patch handoff: apply failed"
         return 1
     }
-
-    # Parse output: extract fenced code blocks and write to files
-    local wrote_any=false
-    local block_path="" in_block=false block_content=""
-    while IFS= read -r line; do
-        if [[ "$line" =~ ^\`\`\`([a-zA-Z0-9_/\.\-]+)$ ]]; then
-            if [[ -n "$block_path" && -n "$block_content" ]]; then
-                local out_file="${PROJECT_ROOT}/${block_path}"
-                local out_dir
-                out_dir=$(dirname "$out_file")
-                mkdir -p "$out_dir" 2>/dev/null || true
-                if echo "$block_content" > "$out_file" 2>/dev/null; then
-                    wrote_any=true
-                    info "  Wrote: $block_path"
-                fi
-            fi
-            block_path="${BASH_REMATCH[1]}"
-            block_content=""
-            in_block=true
-        elif [[ "$line" == "\`\`\`" && "$in_block" == "true" ]]; then
-            if [[ -n "$block_path" && -n "$block_content" ]]; then
-                local out_file="${PROJECT_ROOT}/${block_path}"
-                local out_dir
-                out_dir=$(dirname "$out_file")
-                mkdir -p "$out_dir" 2>/dev/null || true
-                if echo "$block_content" > "$out_file" 2>/dev/null; then
-                    wrote_any=true
-                    info "  Wrote: $block_path"
-                fi
-            fi
-            block_path=""
-            block_content=""
-            in_block=false
-        elif [[ "$in_block" == "true" && -n "$block_path" ]]; then
-            [[ -n "$block_content" ]] && block_content="${block_content}"$'\n'
-            block_content="${block_content}${line}"
-        fi
-    done <<< "$output"
-
-    # Flush last block if unclosed
-    if [[ -n "$block_path" && -n "$block_content" ]]; then
-        local out_file="${PROJECT_ROOT}/${block_path}"
-        local out_dir
-        out_dir=$(dirname "$out_file")
-        mkdir -p "$out_dir" 2>/dev/null || true
-        if echo "$block_content" > "$out_file" 2>/dev/null; then
-            wrote_any=true
-            info "  Wrote: $block_path"
-        fi
-    fi
-
-    if [[ "$wrote_any" == "true" ]]; then
-        if (cd "$PROJECT_ROOT" && git diff --name-only 2>/dev/null | grep >/dev/null -E 'test|spec'); then
-            git add -A 2>/dev/null || true
-            git commit -m "test: TDD - define expected behavior before implementation" 2>/dev/null || true
-            emit_event "tdd.tests_generated" "{\"stage\":\"test_first\"}"
-        fi
-        success "TDD tests generated"
-    else
-        warn "No test files extracted from TDD output — check format"
-    fi
-
-    return 0
+    emit_event "build.patch_applied" "issue=${ISSUE_NUMBER:-0}" "base=$base" "head=$sha"
+    success "Patch handoff: applied the agent's patch as ${sha:0:12}"
+    rm -rf "$(dirname "$dir")"
 }
 
 stage_build() {
@@ -219,11 +356,13 @@ ${_formal_context}"
         fi
     fi
 
-    # TDD: when test_first ran, tell build to make existing tests pass
-    if [[ "${TDD_ENABLED:-false}" == "true" || "${PIPELINE_TDD:-}" == "true" ]]; then
+    # Spec-first: the locked acceptance tests define done (ADR-0015)
+    local acceptance_brief
+    acceptance_brief=$(acceptance_build_brief 2>/dev/null || true)
+    if [[ -n "$acceptance_brief" ]]; then
         enriched_goal="${enriched_goal}
 
-IMPORTANT (TDD mode): Test files already exist and define the expected behavior. Write implementation code to make ALL tests pass. Do not delete or modify the test files."
+${acceptance_brief}"
     fi
 
     # Inject memory context
@@ -330,7 +469,12 @@ ${_skill_prompts}
 "
     fi
 
-    loop_args+=("$enriched_goal")
+    # The goal (issue text) goes in a file, not argv: a test that matches command lines (pgrep -f,
+    # pkill -f) would otherwise match the loop and could kill it (#8711's own old test did).
+    mkdir -p "$ARTIFACTS_DIR"
+    local _goal_file="${ARTIFACTS_DIR}/build-goal.md"
+    printf '%s\n' "$enriched_goal" > "$_goal_file"
+    loop_args+=(--goal-file "$_goal_file")
 
     # Build loop args from pipeline config + CLI overrides
     CURRENT_STAGE_ID="build"
@@ -427,6 +571,8 @@ ${_skill_prompts}
         [[ -n "$_extra_tc" ]] && loop_args+=(--additional-test-cmds "$_extra_tc")
     done
     loop_args+=(--max-iterations "$max_iter")
+    # A template's iteration count may auto-extend; a --max-iterations the operator set is a hard cap.
+    [[ -z "${MAX_ITERATIONS_OVERRIDE:-}" ]] && loop_args+=(--auto-extend)
     # W2-07: resolve the alias (opus, sonnet, haiku) through config/models.json. This is the one point where
     # $MODEL, CLAUDE_MODEL and the template values have all been applied.
     build_model=$(models_resolve "$build_model") || return 1
@@ -452,10 +598,13 @@ ${_skill_prompts}
     [[ -z "${FALLBACK_MODEL_OVERRIDE:-}" && -n "${PIPELINE_FALLBACK_MODEL:-}" ]] && loop_args+=(--fallback-model "$PIPELINE_FALLBACK_MODEL")
 
     # Definition of Done: use plan-extracted DoD if available
-    [[ -s "$dod_file" ]] && loop_args+=(--definition-of-done "$dod_file")
+    # (absolute: under patch handoff the loop runs in another directory)
+    [[ -s "$dod_file" ]] && loop_args+=(--definition-of-done "$(cd "$(dirname "$dod_file")" && pwd)/$(basename "$dod_file")")
 
-    # Checkpoint resume: when pipeline resumed from build-stage checkpoint, pass --resume to loop
-    if [[ "${RESUME_FROM_CHECKPOINT:-false}" == "true" && "${checkpoint_stage:-}" == "build" ]]; then
+    # Checkpoint resume: when pipeline resumed from build-stage checkpoint, pass --resume to loop.
+    # Not under patch handoff: each build gets a fresh agent clone, so there is no loop state to resume.
+    if [[ "${RESUME_FROM_CHECKPOINT:-false}" == "true" && "${checkpoint_stage:-}" == "build" \
+        && "${SW_PATCH_HANDOFF:-true}" == "false" ]]; then
         loop_args+=(--resume)
     fi
 
@@ -463,53 +612,88 @@ ${_skill_prompts}
     # for interactive permission prompts. Without this flag, agents can't write files.
     loop_args+=(--skip-permissions)
 
-    info "Starting build loop: ${DIM}shipwright loop${RESET} (max ${max_iter} iterations, ${agents} agent(s))"
+    local _attempts
+    _attempts=$(_build_tournament_attempts)
+    if [[ "$_attempts" -gt 1 && -n "$test_cmd" && "$test_cmd" != "null" ]]; then
+        _build_tournament "$enriched_goal" "$test_cmd" "$build_model" "$_attempts" || return 1
+    else
+        info "Starting build loop: ${DIM}shipwright loop${RESET} (max ${max_iter} iterations, ${agents} agent(s))"
 
-    # Post build start to GitHub
-    if [[ -n "$ISSUE_NUMBER" ]]; then
-        gh_comment_issue "$ISSUE_NUMBER" "🔨 **Build started** — \`shipwright loop\` with ${max_iter} max iterations, ${agents} agent(s), model: ${build_model}"
-    fi
+        # Post build start to GitHub
+        if [[ -n "$ISSUE_NUMBER" ]]; then
+            gh_comment_issue "$ISSUE_NUMBER" "🔨 **Build started** — \`shipwright loop\` with ${max_iter} max iterations, ${agents} agent(s), model: ${build_model}"
+        fi
 
-    local _token_log="${ARTIFACTS_DIR}/.claude-tokens-build.log"
-    export PIPELINE_JOB_ID="${PIPELINE_NAME:-pipeline-$$}"
-    sw loop "${loop_args[@]}" < /dev/null 2>"$_token_log" || {
-        local _loop_exit=$?
-        parse_claude_tokens "$_token_log"
+        local _token_log="${ARTIFACTS_DIR}/.claude-tokens-build.log"
+        # sw-loop writes its token and USD totals under the git top level of the directory it runs in (a
+        # --worktree run's worktree, which PROJECT_ROOT may not name). Drop a previous run's file first, so
+        # a loop that dies before writing one adds nothing rather than an old run's spend.
+        local _loop_root
+        _loop_root="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PROJECT_ROOT")"
+        local _loop_token_file="${_loop_root}/.claude/loop-logs/loop-tokens.json"
+        [[ -f "$_loop_token_file" ]] && rm -f "$_loop_token_file"
+        export PIPELINE_JOB_ID="${PIPELINE_NAME:-pipeline-$$}"
 
-        # Detect context exhaustion from progress file
+        # Patch handoff (#8706): the loop and its agents work in a disposable clone of the recorded base;
+        # only a judged patch comes back. Loop logs are read from where the loop ran.
+        local _handoff_base="" _handoff_dir="" _loop_logs="${PROJECT_ROOT}/.claude/loop-logs"
         local _progress_file="${PWD}/.claude/loop-logs/progress.md"
-        if [[ -f "$_progress_file" ]]; then
-            local _prog_tests
-            _prog_tests=$(grep -oE 'Tests passing: (true|false)' "$_progress_file" 2>/dev/null | awk '{print $NF}' || echo "unknown")
-            if [[ "$_prog_tests" != "true" ]]; then
-                warn "Build loop exhausted with failing tests (context exhaustion)"
-                emit_event "pipeline.context_exhaustion" "issue=${ISSUE_NUMBER:-0}" "stage=build"
-                # Write flag for daemon retry logic
-                mkdir -p "$ARTIFACTS_DIR" 2>/dev/null || true
-                echo "context_exhaustion" > "$ARTIFACTS_DIR/failure-reason.txt" 2>/dev/null || true
+        if [[ "${SW_PATCH_HANDOFF:-true}" != "false" ]]; then
+            _handoff_base=$(git -C "$PROJECT_ROOT" rev-parse HEAD) || { error "Patch handoff: no base commit"; return 1; }
+            _handoff_dir="$(mktemp -d "${TMPDIR:-/tmp}/sw-agent.XXXXXX")/repo"
+            handoff_prepare "$PROJECT_ROOT" "$_handoff_base" "$_handoff_dir" \
+                || { error "Patch handoff: could not prepare the agent clone"; return 1; }
+            mkdir -p "$ARTIFACTS_DIR"
+            handoff_carry_over "$PROJECT_ROOT" "$_handoff_base" "$_handoff_dir" "${ARTIFACTS_DIR}/pre-build.patch" \
+                || { error "Patch handoff: could not move earlier stages' edits into the agent clone"; return 1; }
+            [[ -s "${ARTIFACTS_DIR}/pre-build.patch" ]] \
+                && warn "Patch handoff: moved uncommitted edits from earlier stages into the agent clone (they are judged with the build)"
+            loop_args+=(--repo "$_handoff_dir")
+            _loop_logs="${_handoff_dir}/.claude/loop-logs"
+            _progress_file="${_loop_logs}/progress.md"
+            _loop_token_file="${_loop_logs}/loop-tokens.json"
+            info "Patch handoff: agent works in ${DIM}${_handoff_dir}${RESET} (base ${_handoff_base:0:12})"
+        fi
+
+        # The loop's differential test gate never calls a locked acceptance test's failure pre-existing.
+        SW_TG_LOCKED_TESTS=""
+        if acceptance_lock_current 2>/dev/null; then
+            SW_TG_LOCKED_TESTS=$(jq -r '.tests[]?.path // empty' "$(acceptance_lock_file)" 2>/dev/null || true)
+        fi
+        export SW_TG_LOCKED_TESTS
+
+        # Run the loop that ships with this pipeline, not whatever `sw` is first on PATH: an older global
+        # install there runs an old sw-loop.sh (one that recorded 0 tokens and $0 for every build).
+        # SHIPWRIGHT_LOOP_SCRIPT replaces it in tests only.
+        _build_run_loop "${SHIPWRIGHT_LOOP_SCRIPT:-$SCRIPT_DIR/sw-loop.sh}" "${loop_args[@]}" < /dev/null 2>"$_token_log" || {
+            local _loop_exit=$?
+            # A failed build still spent money: count it before returning.
+            _pipeline_add_loop_tokens "$_loop_token_file"
+
+            # Detect context exhaustion from progress file
+            if [[ -f "$_progress_file" ]]; then
+                local _prog_tests
+                _prog_tests=$(grep -oE 'Tests passing: (true|false)' "$_progress_file" 2>/dev/null | awk '{print $NF}' || echo "unknown")
+                if [[ "$_prog_tests" != "true" ]]; then
+                    warn "Build loop exhausted with failing tests (context exhaustion)"
+                    emit_event "pipeline.context_exhaustion" "issue=${ISSUE_NUMBER:-0}" "stage=build"
+                    # Write flag for daemon retry logic
+                    mkdir -p "$ARTIFACTS_DIR" 2>/dev/null || true
+                    echo "context_exhaustion" > "$ARTIFACTS_DIR/failure-reason.txt" 2>/dev/null || true
+                fi
             fi
-        fi
 
-        error "Build loop failed"
-        return 1
-    }
-    parse_claude_tokens "$_token_log"
-
-    # Read accumulated token counts from build loop (written by sw-loop.sh)
-    local _loop_token_file="${PROJECT_ROOT}/.claude/loop-logs/loop-tokens.json"
-    if [[ -f "$_loop_token_file" ]] && command -v jq >/dev/null 2>&1; then
-        local _loop_in _loop_out _loop_cost
-        _loop_in=$(jq -r '.input_tokens // 0' "$_loop_token_file" 2>/dev/null || echo "0")
-        _loop_out=$(jq -r '.output_tokens // 0' "$_loop_token_file" 2>/dev/null || echo "0")
-        _loop_cost=$(jq -r '.cost_usd // 0' "$_loop_token_file" 2>/dev/null || echo "0")
-        TOTAL_INPUT_TOKENS=$(( TOTAL_INPUT_TOKENS + ${_loop_in:-0} ))
-        TOTAL_OUTPUT_TOKENS=$(( TOTAL_OUTPUT_TOKENS + ${_loop_out:-0} ))
-        if [[ -n "$_loop_cost" && "$_loop_cost" != "0" && "$_loop_cost" != "null" ]]; then
-            TOTAL_COST_USD="${_loop_cost}"
+            # The loop's stderr goes to the token log, so the line that killed it is only there.
+            _build_loop_failure_lines "$_token_log"
+            error "Build loop failed (exit ${_loop_exit})"
+            return 1
+        }
+        if [[ -n "$_handoff_dir" ]]; then
+            _build_handoff_return "$_handoff_dir" "$_handoff_base" || return 1
+            # The agent clone is gone; its loop logs (with loop-tokens.json) were copied here.
+            _loop_token_file="${ARTIFACTS_DIR}/agent-loop-logs/loop-tokens.json"
         fi
-        if [[ "${_loop_in:-0}" -gt 0 || "${_loop_out:-0}" -gt 0 ]]; then
-            info "Build loop tokens: in=${_loop_in} out=${_loop_out} cost=\$${_loop_cost:-0}"
-        fi
+        _pipeline_add_loop_tokens "$_loop_token_file"
     fi
 
     # Count commits made during build
@@ -576,20 +760,49 @@ ${commit_msgs}" --model "$(_smart_model commit_quality haiku)" < /dev/null 2>/de
 
 stage_test() {
     CURRENT_STAGE_ID="test"
-    local test_cmd="${TEST_CMD}"
-    if [[ -z "$test_cmd" ]]; then
-        test_cmd=$(jq -r --arg id "test" '(.stages[] | select(.id == $id) | .config.test_cmd) // .defaults.test_cmd // ""' "$PIPELINE_CONFIG" 2>/dev/null) || true
-        [[ -z "$test_cmd" || "$test_cmd" == "null" ]] && test_cmd=""
-    fi
-    # Auto-detect
-    if [[ -z "$test_cmd" ]]; then
-        test_cmd=$(detect_test_cmd)
-    fi
+    local test_cmd
+    test_cmd=$(_pipeline_test_cmd)
     if [[ -z "$test_cmd" ]]; then
         warn "No test command found — skipping test stage"
         return 0
     fi
 
+    # Spec-first gate (ADR-0015): the locked acceptance tests, restored byte for byte, must pass
+    # (fail-to-pass) before the full suite runs (pass-to-pass).
+    if ! acceptance_gate "$ARTIFACTS_DIR/test-results.log"; then
+        return 1
+    fi
+
+    # The suite runs the agent's code: in a disposable sandbox under the OS write jail, never in the
+    # trusted checkout (lib/test-sandbox.sh, ADR-0011). Only the exit code and the log come back.
+    local sb="" rc=0
+    if [[ "$(test_sandbox_mode)" != "off" ]]; then
+        sb=$(test_sandbox_open "$PROJECT_ROOT") || {
+            error "Test sandbox could not be prepared; tests not run (fail closed)"
+            emit_event "test.sandbox_failed" "issue=${ISSUE_NUMBER:-0}" 2>/dev/null || true
+            return 1
+        }
+    fi
+    export SW_TEST_JAIL="$sb"
+    _stage_test_suite "${sb:-$PROJECT_ROOT}" "$test_cmd" || rc=$?
+    unset SW_TEST_JAIL
+    test_sandbox_close "$sb"
+    return "$rc"
+}
+
+# _defang_log — stdin to stdout with anything that could act as a bot marker or end a code fence
+# neutralised. Test output is agent-controlled and is posted as the bot account, and
+# scripts/ci/bot-comments.sh trusts every bot comment, so a test printing
+# "<!-- SHIPWRIGHT-RETRY: 99 -->" would otherwise be read as a real marker.
+_defang_log() {
+    sed -e 's/<!--/< !--/g' -e 's/-->/-- >/g' \
+        -e 's/[Ss][Hh][Ii][Pp][Ww][Rr][Ii][Gg][Hh][Tt]-/SHIPWRIGHT_/g' -e 's/```/` ` `/g'
+}
+
+# _stage_test_suite RUN_DIR TEST_CMD — the suite, holdout and mutation runs, with RUN_DIR (the
+# sandbox, or the trusted checkout when SW_TEST_SANDBOX=off) as the working directory.
+_stage_test_suite() {
+    local run_dir="$1" test_cmd="$2"
     local coverage_min
     coverage_min=$(jq -r --arg id "test" '(.stages[] | select(.id == $id) | .config.coverage_min) // 0' "$PIPELINE_CONFIG" 2>/dev/null) || true
     [[ -z "$coverage_min" || "$coverage_min" == "null" ]] && coverage_min=0
@@ -598,7 +811,7 @@ stage_test() {
 
     info "Running tests: ${DIM}$test_cmd${RESET}"
     local test_exit=0
-    sw_test_gate_env bash -c "$test_cmd" > "$test_log" 2>&1 || test_exit=$?
+    (cd "$run_dir" && sw_test_gate_run "$test_cmd") > "$test_log" 2>&1 || test_exit=$?
 
     if [[ "$test_exit" -eq 0 ]]; then
         success "Tests passed"
@@ -607,7 +820,7 @@ stage_test() {
         if type holdout_validate >/dev/null 2>&1; then
             HOLDOUT_DIR="${ARTIFACTS_DIR}/test-holdout"
             if [[ -f "${HOLDOUT_DIR}/manifest.json" ]]; then
-                if holdout_validate "." "$test_cmd" 2>/dev/null; then
+                if holdout_validate "$run_dir" "$test_cmd" 2>/dev/null; then
                     success "Holdout validation passed (agent code works on unseen tests)"
                 else
                     warn "Holdout validation failed — agent may have overfit to visible tests"
@@ -625,23 +838,26 @@ stage_test() {
             local _mut_dir="${ARTIFACTS_DIR}/mutations"
             mkdir -p "$_mut_dir" 2>/dev/null || true
             local _changed_files
-            _changed_files=$(git diff --name-only HEAD~1 2>/dev/null | head -10 || true)
+            _changed_files=$(git -C "$run_dir" diff --name-only HEAD~1 2>/dev/null | head -10 || true)
             local _mut_total=0
             while IFS= read -r _mut_file; do
-                [[ -z "$_mut_file" || ! -f "$_mut_file" ]] && continue
+                [[ -z "$_mut_file" || ! -f "$run_dir/$_mut_file" ]] && continue
                 local _mc
-                _mc=$(mutation_generate "$_mut_file" "$_mut_dir" 2>/dev/null || echo "0")
+                _mc=$(cd "$run_dir" && mutation_generate "$_mut_file" "$_mut_dir" 2>/dev/null || echo "0")
                 _mut_total=$((_mut_total + _mc))
             done <<< "$_changed_files"
             if [[ "$_mut_total" -gt 0 ]]; then
                 info "Mutation testing: $_mut_total mutants generated, executing..."
                 local _mut_result
-                _mut_result=$(mutation_execute "$_mut_dir" "$test_cmd" "${PROJECT_ROOT:-.}" 2>/dev/null || echo '{}')
-                local _mut_killed _mut_survived
+                _mut_result=$(cd "$run_dir" && mutation_execute "$_mut_dir" "$test_cmd" "$run_dir" 2>/dev/null || echo '{}')
+                local _mut_killed _mut_survived _mut_timeouts
                 _mut_killed=$(echo "$_mut_result" | jq -r '.killed // 0' 2>/dev/null || echo "0")
                 _mut_survived=$(echo "$_mut_result" | jq -r '.survived // 0' 2>/dev/null || echo "0")
+                _mut_timeouts=$(echo "$_mut_result" | jq -r '.timeouts // 0' 2>/dev/null || echo "0")
                 mutation_report "$_mut_dir" "${ARTIFACTS_DIR}/mutation-report.json" >/dev/null 2>&1 || true
-                if [[ "$_mut_survived" -gt 0 ]]; then
+                if [[ "$_mut_timeouts" -gt 0 ]]; then
+                    warn "Mutation testing: inconclusive — the test command ran past MUTATION_TIMEOUT (${MUTATION_TIMEOUT:-60}s) on a mutant; the rest were skipped"
+                elif [[ "$_mut_survived" -gt 0 ]]; then
                     warn "Mutation testing: $_mut_killed killed, $_mut_survived survived (weak tests detected)"
                 else
                     success "Mutation testing: $_mut_killed/$_mut_total mutants killed"
@@ -650,11 +866,13 @@ stage_test() {
                     "issue=${ISSUE_NUMBER:-0}" \
                     "killed=$_mut_killed" \
                     "survived=$_mut_survived" \
+                    "timeouts=$_mut_timeouts" \
                     "total=$_mut_total" 2>/dev/null || true
             fi
         fi
     else
         error "Tests failed (exit code: $test_exit)"
+        _stage_test_show_failures "$test_log"
 
         # Dark factory: build causal graph and trace failure chain
         if type causal_build_graph >/dev/null 2>&1; then
@@ -692,11 +910,11 @@ stage_test() {
             log_lines="${log_lines:-0}"
             local log_excerpt
             if [[ "$log_lines" -lt 60 ]]; then
-                log_excerpt="$(cat "$test_log" 2>/dev/null || true)"
+                log_excerpt="$(_defang_log < "$test_log" 2>/dev/null || true)"
             else
-                log_excerpt="$(head -20 "$test_log" 2>/dev/null || true)
+                log_excerpt="$(head -20 "$test_log" 2>/dev/null | _defang_log || true)
 ... (${log_lines} lines total, showing head + tail) ...
-$(tail -30 "$test_log" 2>/dev/null || true)"
+$(tail -30 "$test_log" 2>/dev/null | _defang_log || true)"
             fi
             gh_comment_issue "$ISSUE_NUMBER" "❌ **Tests failed** (exit code: $test_exit, ${log_lines} lines)
 \`\`\`
@@ -732,7 +950,7 @@ ${log_excerpt}
     # Post test results to GitHub
     if [[ -n "$ISSUE_NUMBER" ]]; then
         local test_summary
-        test_summary=$(tail -10 "$test_log" | sed 's/\x1b\[[0-9;]*m//g')
+        test_summary=$(tail -10 "$test_log" | sed 's/\x1b\[[0-9;]*m//g' | _defang_log)
         local cov_line=""
         [[ -n "$coverage" ]] && cov_line="
 **Coverage:** ${coverage}%"

@@ -9,7 +9,7 @@ set -euo pipefail
 SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/agent-exec.sh"
 trap 'echo "ERROR: $BASH_SOURCE:$LINENO exited with status $?" >&2' ERR
 
-VERSION="4.0.0"
+VERSION="4.1.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ─── Handle subcommands ───────────────────────────────────────────────────────
@@ -832,7 +832,7 @@ prep_learn_patterns() {
     local tmp_patterns
     tmp_patterns=$(mktemp)
     # shellcheck disable=SC2064
-    trap "rm -f '$tmp_patterns'" RETURN
+    trap "rm -f '$tmp_patterns'; trap - RETURN" RETURN
     jq -n \
         --arg ts "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
         --arg lang "${LANG_DETECTED:-}" \
