@@ -445,12 +445,16 @@ scan_platform_refactor() {
     local out_file="$REPO_DIR/.claude/platform-hygiene.json"
     local scripts_dir="${REPO_DIR}/scripts"
 
+    # Exclude test files and this scanner: their fixtures and pattern strings
+    # would otherwise be counted as real TODO/FIXME/etc. findings.
+    local excl=(--exclude="*-test.sh" --exclude="sw-hygiene.sh")
+
     local hardcoded_count fallback_count todo_count fixme_count hack_count
-    hardcoded_count=$(grep -rE "hardcoded|Hardcoded|HARDCODED" "$scripts_dir" --include="*.sh" 2>/dev/null | wc -l | tr -d ' ')
-    fallback_count=$(grep -rE "Fallback:|fallback:" "$scripts_dir" --include="*.sh" 2>/dev/null | wc -l | tr -d ' ')
-    todo_count=$(grep -rE "TODO" "$scripts_dir" --include="*.sh" 2>/dev/null | wc -l | tr -d ' ')
-    fixme_count=$(grep -rE "FIXME" "$scripts_dir" --include="*.sh" 2>/dev/null | wc -l | tr -d ' ')
-    hack_count=$(grep -rE "HACK|KLUDGE" "$scripts_dir" --include="*.sh" 2>/dev/null | wc -l | tr -d ' ')
+    hardcoded_count=$(grep -rE "hardcoded|Hardcoded|HARDCODED" "$scripts_dir" --include="*.sh" "${excl[@]}" 2>/dev/null | wc -l | tr -d ' ')
+    fallback_count=$(grep -rE "Fallback:|fallback:" "$scripts_dir" --include="*.sh" "${excl[@]}" 2>/dev/null | wc -l | tr -d ' ')
+    todo_count=$(grep -rE "TODO" "$scripts_dir" --include="*.sh" "${excl[@]}" 2>/dev/null | wc -l | tr -d ' ')
+    fixme_count=$(grep -rE "FIXME" "$scripts_dir" --include="*.sh" "${excl[@]}" 2>/dev/null | wc -l | tr -d ' ')
+    hack_count=$(grep -rE "HACK|KLUDGE" "$scripts_dir" --include="*.sh" "${excl[@]}" 2>/dev/null | wc -l | tr -d ' ')
     hardcoded_count=${hardcoded_count:-0}
     fallback_count=${fallback_count:-0}
     todo_count=${todo_count:-0}
@@ -461,7 +465,7 @@ scan_platform_refactor() {
     local findings_file findings_raw
     findings_file=$(mktemp)
     findings_raw=$(mktemp)
-    grep -rnE "hardcoded|Hardcoded|Fallback:|fallback:|TODO|FIXME|HACK|KLUDGE" "$scripts_dir" --include="*.sh" 2>/dev/null > "$findings_raw" || true
+    grep -rnE "hardcoded|Hardcoded|Fallback:|fallback:|TODO|FIXME|HACK|KLUDGE" "$scripts_dir" --include="*.sh" "${excl[@]}" 2>/dev/null > "$findings_raw" || true
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
         # Split across statements: in a single `local a=… b="${a}"`, bash
