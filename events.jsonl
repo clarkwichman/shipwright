@@ -4209,3 +4209,15 @@
 {"ts":"2026-12-01T01:18:40Z","ts_epoch":1796087920,"type":"patrol.issue_refused","check":"untested_scripts","count":6}
 {"ts":"2026-12-01T01:18:42Z","ts_epoch":1796087922,"type":"patrol.meta_issue_refused","title":"[Meta] Add tests for sw-event-schema-sync.sh"}
 {"ts":"2026-12-01T06:03:07Z","ts_epoch":1796104987,"type":"hygiene_platform_refactor","hardcoded":22,"fallback":59,"todo":37}
+{"ts":"2026-12-01T08:14:22Z","ts_epoch":1796112862,"type":"patrol.started","dry_run":"false"}
+{"ts":"2026-12-01T08:14:23Z","ts_epoch":1796112863,"type":"patrol.finding","check":"stale_dependency","package":"jsdom","current":"28.1.0","latest":"31.0.1"}
+{"ts":"2026-12-01T08:14:23Z","ts_epoch":1796112863,"type":"patrol.finding","check":"stale_dependency","package":"typescript","current":"5.9.3","latest":"7.0.2"}
+{"ts":"2026-12-01T08:14:25Z","ts_epoch":1796112865,"type":"patrol.issue_refused","check":"stale_dependency","count":2}
+{"ts":"2026-12-01T08:15:07Z","ts_epoch":1796112907,"type":"patrol.finding","check":"untested_script","script":"sw-tracker-linear.sh","lines":568,"usage":7}
+{"ts":"2026-12-01T08:15:07Z","ts_epoch":1796112907,"type":"patrol.finding","check":"untested_script","script":"sw-tracker-jira.sh","lines":474,"usage":7}
+{"ts":"2026-12-01T08:15:07Z","ts_epoch":1796112907,"type":"patrol.finding","check":"untested_script","script":"sw-tracker-github.sh","lines":212,"usage":3}
+{"ts":"2026-12-01T08:15:07Z","ts_epoch":1796112907,"type":"patrol.finding","check":"untested_script","script":"sw-tmux-status.sh","lines":151,"usage":1}
+{"ts":"2026-12-01T08:15:07Z","ts_epoch":1796112907,"type":"patrol.finding","check":"untested_script","script":"sw-tmux-role-color.sh","lines":81,"usage":1}
+{"ts":"2026-12-01T08:15:07Z","ts_epoch":1796112907,"type":"patrol.finding","check":"untested_script","script":"sw-event-schema-sync.sh","lines":93,"usage":0}
+{"ts":"2026-12-01T08:15:09Z","ts_epoch":1796112909,"type":"patrol.issue_refused","check":"untested_scripts","count":6}
+{"ts":"2026-12-01T08:15:11Z","ts_epoch":1796112911,"type":"patrol.meta_issue_refused","title":"[Meta] Add tests for sw-event-schema-sync.sh"}
