@@ -800,6 +800,7 @@ Most commands are bash. The dashboard server and the commands routed through `ru
 | `scripts/sw-e2e-orchestrator-test.sh` | 158 | Test suite registry & execution |
 | `scripts/sw-e2e-smoke-test.sh` | 852 | Pipeline orchestration without API keys |
 | `scripts/sw-e2e-system-test.sh` | 516 | Proves full daemon→pipeline→loop→PR flow |
+| `scripts/sw-event-schema-sync-test.sh` | 113 | drift report and --write behavior |
 | `scripts/sw-eventbus-test.sh` | 156 | Durable event bus tests |
 | `scripts/sw-evidence-test.sh` | 419 | Unit tests for sw-evidence.sh |
 | `scripts/sw-feedback-test.sh` | 303 | Production Feedback Loop tests |
