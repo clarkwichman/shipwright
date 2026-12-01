@@ -4246,3 +4246,4 @@
 {"ts":"2026-12-01T19:50:11Z","ts_epoch":1796154611,"type":"patrol.finding","check":"untested_script","script":"sw-tmux-role-color.sh","lines":81,"usage":1}
 {"ts":"2026-12-01T19:50:12Z","ts_epoch":1796154612,"type":"patrol.issue_refused","check":"untested_scripts","count":5}
 {"ts":"2026-12-01T19:50:16Z","ts_epoch":1796154616,"type":"patrol.meta_issue_refused","title":"[Meta] Add tests for sw-tmux-role-color.sh"}
+{"ts":"2026-12-01T21:51:37Z","ts_epoch":1796161897,"type":"hygiene_platform_refactor","hardcoded":22,"fallback":59,"todo":37}
