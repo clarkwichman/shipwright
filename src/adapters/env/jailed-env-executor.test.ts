@@ -29,7 +29,7 @@ test("runs the argv in cwd with recipe env added and credentials removed", async
   const exec = new JailedEnvExecutor(runner, SCRIPT, base());
   const r = await exec.run(["bash", "probe.sh"], env.root, { FOO: "bar", HOME: "/evil" }, 30_000);
   expect(r.exitCode).toBe(0);
-  expect(r.stdout).toBe(`${env.root}|bar||${env.home}`);
+  expect(r.stdout).toBe(`${require("node:fs").realpathSync(env.root)}|bar||${env.home}`);
 });
 
 test("passes the exit status through and honours the timeout", async () => {
