@@ -150,6 +150,7 @@ sw_test_isolate() {
     # child inherits. The variable naming it would make the code under test jail its own commands
     # again in the outer sandbox, so suites see what they see on a developer machine.
     unset SW_TEST_JAIL
+    unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
     _SW_TEST_REAL_TMUX_TMPDIR="${TMUX_TMPDIR:-}"
     _SW_TEST_REAL_HOME="${HOME:-}"
     # Abort rather than run against the developer's tmux server: an empty TMUX_TMPDIR is never used.
