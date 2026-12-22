@@ -75,7 +75,7 @@ test("an isolation call in a function that the suite calls is reachable", () => 
 
 test("an exit inside an if block is conditional and does not make the call unreachable", () => {
   ok(
-    "if [[ -n \"${X:-}\" ]]; then\n  exit 0\nfi\nsw_test_isolate\ntrap 'cleanup; sw_test_teardown' EXIT",
+    `if [[ -n "\${X:-}" ]]; then\n  exit 0\nfi\nsw_test_isolate\ntrap 'cleanup; sw_test_teardown' EXIT`,
   );
 });
 
@@ -109,6 +109,12 @@ test("the sw-session-test.sh:20 trap without its teardown is flagged", () => {
   bad(["sw_test_isolate", "if true; then", line, "fi"].join("\n"), "sw_test_teardown");
   const fixed = line.replace('"$TMUX_TMPDIR"\'', '"$TMUX_TMPDIR"; sw_test_teardown\'');
   ok(["sw_test_isolate", "if true; then", fixed, "fi"].join("\n"));
+});
+
+test("eval-set EXIT traps, || conditional isolates, and echo-only teardowns are flagged (#8655)", () => {
+  bad('sw_test_isolate\neval "trap cleanup EXIT"', "eval");
+  bad("true || sw_test_isolate\ntrap 'cleanup; sw_test_teardown' EXIT", "add `sw_test_isolate`");
+  bad("sw_test_isolate\ntrap 'echo sw_test_teardown' EXIT", "sw_test_teardown");
 });
 
 test("every bash suite in the repo calls sw_test_isolate", async () => {

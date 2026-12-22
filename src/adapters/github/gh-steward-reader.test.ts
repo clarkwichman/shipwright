@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
+import type { ProcessRunner } from "../../shared/kernel/ports";
 import { FakeProcessRunner, type ScriptedCall } from "../../testing/fake-process-runner";
 import { ACTIONS_BOT_LOGIN, GhStewardReader, markedBy, parseLines } from "./gh-steward-reader";
 
@@ -55,12 +56,12 @@ test("self in Actions: the built-in token's 403 on GET /user means github-action
 });
 
 test("pull maps open, closed and merged", async () => {
-  const pull = (state: string, merged: boolean, fork = false) =>
+  const pull = (state: string, merged: boolean, fork = false, conflicts = false) =>
     new GhStewardReader(
       new FakeProcessRunner([
         get(
           `${R}/pulls/5`,
-          lines({ state, merged, head: SHA, base: "f".repeat(40), ref: "feat/x", fork }),
+          lines({ state, merged, head: SHA, base: "f".repeat(40), ref: "feat/x", fork, conflicts }),
         ),
       ]),
     ).pull(5);
@@ -73,8 +74,10 @@ test("pull maps open, closed and merged", async () => {
       baseSha: "f".repeat(40),
       headRef: "feat/x",
       crossRepository: false,
+      conflicts: false,
     },
   });
+  expect(await pull("open", false, false, true)).toMatchObject({ value: { conflicts: true } });
   expect(await pull("open", false, true)).toMatchObject({ value: { crossRepository: true } });
   expect(await pull("closed", false)).toMatchObject({ value: { state: "closed" } });
   expect(await pull("closed", true)).toMatchObject({ value: { state: "merged" } });
@@ -277,4 +280,27 @@ test("comments carry isBot, and file-level comments are never outdated", async (
     [3, false, true],
     [4, false, false],
   ]);
+});
+
+test("pull asks again while GitHub works out whether the PR can merge", async () => {
+  const asked = (answers: readonly (boolean | null)[], state = "open") => {
+    let calls = 0;
+    let pauses = 0;
+    const pull = { state, merged: false, head: SHA, base: "f".repeat(40), ref: "x", fork: false };
+    const runner = {
+      run: async () => {
+        const conflicts = answers[Math.min(calls++, answers.length - 1)];
+        const stdout = `${JSON.stringify({ ...pull, conflicts })}\n`;
+        return { exitCode: 0, stdout, stderr: "", timedOut: false, durationMs: 0 };
+      },
+    } as unknown as ProcessRunner;
+    const reader = new GhStewardReader(runner, false, async () => {
+      pauses++;
+    });
+    return reader.pull(5).then((r) => ({ conflicts: r.ok && r.value.conflicts, calls, pauses }));
+  };
+  expect(await asked([null, null, true])).toEqual({ conflicts: true, calls: 3, pauses: 2 });
+  expect(await asked([false])).toEqual({ conflicts: false, calls: 1, pauses: 0 });
+  expect(await asked([null])).toEqual({ conflicts: false, calls: 6, pauses: 5 });
+  expect(await asked([null], "closed")).toEqual({ conflicts: false, calls: 1, pauses: 0 });
 });

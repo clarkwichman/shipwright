@@ -13,7 +13,9 @@ source "$SCRIPT_DIR/lib/test-helpers.sh"
 sw_test_isolate
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=lib/compat.sh
-[[ -f "$SCRIPT_DIR/lib/compat.sh" ]] && source "$SCRIPT_DIR/lib/compat.sh"
+if [[ -f "$SCRIPT_DIR/lib/compat.sh" ]]; then source "$SCRIPT_DIR/lib/compat.sh"; fi
+# shellcheck source=lib/gh-write.sh
+if [[ -f "$SCRIPT_DIR/lib/gh-write.sh" ]]; then source "$SCRIPT_DIR/lib/gh-write.sh"; fi
 
 # ─── Colors (matches shipwright theme) ────────────────────────────────────
 
@@ -58,27 +60,46 @@ PR_URL=""
 FEATURE_BRANCH=""
 PIPELINE_EXIT_CODE=""
 
+# Resolve the feature branch created by stage_intake (recorded in pipeline-state.md)
+_resolve_feature_branch() {
+    local branch=""
+    if [[ -f "$REPO_DIR/.claude/pipeline-state.md" ]]; then
+        branch=$(awk -F': *' '/^branch:/ { gsub(/^"|"$/, "", $2); print $2; exit }' "$REPO_DIR/.claude/pipeline-state.md" 2>/dev/null || true)
+    fi
+    if [[ -z "$branch" && -n "${ISSUE_NUMBER:-}" ]]; then
+        branch=$(git branch --list "*-${ISSUE_NUMBER}" 2>/dev/null | sed 's/^[* ]*//' | head -1 || true)
+    fi
+    if [[ -z "$branch" && -n "${ISSUE_NUMBER:-}" ]]; then
+        branch="shipwright/issue-${ISSUE_NUMBER}"
+    fi
+    printf '%s' "$branch"
+}
+
 # ─── Cleanup trap (CRITICAL — must always run) ────────────────────────────
 cleanup() {
     echo ""
     echo -e "${CYAN}${BOLD}━━━ Cleanup ━━━${RESET}"
 
+    if [[ -z "${FEATURE_BRANCH:-}" ]]; then
+        FEATURE_BRANCH="$(_resolve_feature_branch)"
+    fi
+
     # Close PR if created
     if [[ -n "${PR_URL:-}" ]]; then
         echo -e "  Closing PR: $PR_URL"
-        gh pr close "$PR_URL" --delete-branch 2>/dev/null || true
+        sw_gh_write pr close "$PR_URL" --delete-branch 2>/dev/null || true
     fi
 
     # Close test issue if created
     if [[ -n "${ISSUE_NUMBER:-}" ]]; then
         echo -e "  Closing issue #$ISSUE_NUMBER"
-        gh issue close "$ISSUE_NUMBER" 2>/dev/null || true
+        sw_gh_write issue close "$ISSUE_NUMBER" 2>/dev/null || true
     fi
 
     # Delete remote feature branch
     if [[ -n "${FEATURE_BRANCH:-}" ]]; then
         echo -e "  Deleting remote branch: $FEATURE_BRANCH"
-        git push origin --delete "$FEATURE_BRANCH" 2>/dev/null || true
+        sw_git_push origin --delete "$FEATURE_BRANCH" 2>/dev/null || true
     fi
 
     # Delete local feature branch
@@ -87,9 +108,11 @@ cleanup() {
         git branch -D "$FEATURE_BRANCH" 2>/dev/null || true
     fi
 
-    # Clean up pipeline artifacts
-    rm -rf "$REPO_DIR/.claude/pipeline-state.md" 2>/dev/null || true
-    rm -rf "$REPO_DIR/.claude/pipeline-artifacts" 2>/dev/null || true
+    # Clean up pipeline artifacts locally; preserve them in CI so job summary and artifact upload steps read them
+    if [[ -z "${CI:-}" ]]; then
+        rm -rf "$REPO_DIR/.claude/pipeline-state.md" 2>/dev/null || true
+        rm -rf "$REPO_DIR/.claude/pipeline-artifacts" 2>/dev/null || true
+    fi
 
     echo -e "  ${GREEN}Cleanup complete${RESET}"
 }
@@ -124,12 +147,12 @@ run_test() {
 # ═════════════════════════════════════════════════════════════════════════════
 
 test_set_budget() {
-    bash "$SCRIPT_DIR/sw-cost.sh" budget set "$MAX_BUDGET_USD" >/dev/null 2>&1
+    "$SCRIPT_DIR/sw" cost budget set "$MAX_BUDGET_USD" >/dev/null 2>&1
 }
 
 test_create_issue() {
     local issue_url
-    issue_url=$(gh issue create \
+    issue_url=$(sw_gh_write issue create \
         --title "$TEST_ISSUE_TITLE" \
         --body "Automated E2E integration test. Safe to close." \
         --label "$TEST_LABEL" 2>/dev/null)
@@ -157,7 +180,7 @@ test_run_pipeline() {
     local timeout_cmd="timeout"
     command -v gtimeout &>/dev/null && timeout_cmd="gtimeout"
     set +o pipefail
-    "$timeout_cmd" "$PIPELINE_TIMEOUT" bash "$SCRIPT_DIR/sw-pipeline.sh" start \
+    SHIPWRIGHT_STEWARD="${SHIPWRIGHT_STEWARD:-off}" "$timeout_cmd" "$PIPELINE_TIMEOUT" "$SCRIPT_DIR/sw" pipeline start \
         --issue "$ISSUE_NUMBER" \
         --pipeline fast \
         --ci \
@@ -194,10 +217,11 @@ test_state_complete() {
 }
 
 test_feature_branch_exists() {
-    FEATURE_BRANCH="shipwright/issue-${ISSUE_NUMBER}"
+    FEATURE_BRANCH="$(_resolve_feature_branch)"
+    [[ -n "$FEATURE_BRANCH" ]] || return 1
 
     # Check local and remote branches
-    if git branch -a 2>/dev/null | grep >/dev/null "$FEATURE_BRANCH"; then
+    if git branch -a 2>/dev/null | grep -F -- "$FEATURE_BRANCH" >/dev/null; then
         return 0
     fi
 
@@ -275,7 +299,7 @@ test_cost_recorded() {
 
 test_cost_under_budget() {
     local remaining
-    remaining=$(bash "$SCRIPT_DIR/sw-cost.sh" remaining-budget 2>/dev/null || echo "unknown")
+    remaining=$("$SCRIPT_DIR/sw" cost remaining-budget 2>/dev/null || echo "unknown")
 
     # If budget is unlimited or remaining > 0, we're under budget
     if [[ "$remaining" == "unlimited" ]]; then
@@ -351,6 +375,7 @@ main() {
     echo ""
 
     if [[ "$FAIL" -gt 0 ]]; then
+        echo -e "  ${RED}${BOLD}${FAIL} of ${TOTAL} tests failed${RESET}"
         echo -e "${RED}${BOLD}Failed tests:${RESET}"
         for f in "${FAILURES[@]}"; do
             echo -e "  ${RED}✗${RESET} $f"
@@ -359,7 +384,7 @@ main() {
         exit 1
     fi
 
-    echo -e "${GREEN}${BOLD}All $PASS integration tests passed!${RESET}"
+    echo -e "  ${GREEN}${BOLD}All $TOTAL tests passed${RESET}"
     echo ""
     exit 0
 }

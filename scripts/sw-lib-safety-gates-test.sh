@@ -351,8 +351,48 @@ assert_eq "xtrace never prints the token" "0" "$(printf '%s\n' "$xtrace_out" | g
 assert_contains "xtrace is restored after the call" "$xtrace_out" "XTRACE-RESTORED"
 assert_eq "the header was still sent under xtrace" "X-Shipwright-Token: xtrace-s3cret" "$(curl_stdin)"
 
-# Pipelines spawn Claude agents and never call fleet routes: the token is dropped at entry.
-assert_contains "sw-pipeline.sh drops the fleet token before running anything" \
-    "$(sed -n '1,30p' "$SCRIPT_DIR/sw-pipeline.sh")" "unset SHIPWRIGHT_FLEET_TOKEN SHIPWRIGHT_FLEET_TOKEN_FILE"
+# sw-pipeline.sh retired in Wave-8 (TypeScript pipeline scrubs fleet tokens in adapters/agent).
+assert_eq "sw-pipeline.sh legacy bash script retired" "absent" \
+    "$([[ -f "$SCRIPT_DIR/sw-pipeline.sh" ]] && echo present || echo absent)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# #8802: Daemon / CI hold-label parity
+# ═══════════════════════════════════════════════════════════════════════════════
+print_test_section "dispatch_hold_labels parity (#8802)"
+
+_holds=$(dispatch_hold_labels)
+for _h in auto-patrol shipwright-stuck shipwright-failed shipwright-infra-issue; do
+    assert_contains "shared hold list contains ${_h}" "$_holds" "$_h"
+done
+
+for _h in auto-patrol shipwright-stuck shipwright-failed shipwright-infra-issue; do
+    if dispatch_eligible "shipwright,${_h}"; then
+        assert_fail "dispatch_eligible rejects ${_h}" "returned 0"
+    else
+        assert_pass "dispatch_eligible rejects ${_h}"
+    fi
+done
+
+if dispatch_eligible "shipwright,claimed:other-box" "my-box"; then
+    assert_fail "dispatch_eligible rejects claimed:other-box when own machine is my-box" "returned 0"
+else
+    assert_pass "dispatch_eligible rejects claimed:other-box when own machine is my-box"
+fi
+
+if dispatch_eligible "shipwright,claimed:my-box" "my-box"; then
+    assert_pass "dispatch_eligible allows own claim claimed:my-box"
+else
+    assert_fail "dispatch_eligible allows own claim claimed:my-box" "returned non-zero"
+fi
+
+_issues_fixture='[
+  {"number": 10, "labels": [{"name": "shipwright"}]},
+  {"number": 11, "labels": [{"name": "shipwright"}, {"name": "shipwright-failed"}]},
+  {"number": 12, "labels": [{"name": "shipwright"}, {"name": "shipwright-infra-issue"}]},
+  {"number": 13, "labels": [{"name": "shipwright"}, {"name": "claimed:other"}]},
+  {"number": 14, "labels": [{"name": "shipwright"}, {"name": "bug"}]}
+]'
+_picked=$(printf '%s' "$_issues_fixture" | dispatchable_issue_numbers | tr '\n' ' ' | sed 's/ *$//')
+assert_eq "dispatchable_issue_numbers filters same hold labels as dispatch_eligible" "10 14" "$_picked"
 
 print_test_results

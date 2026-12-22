@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import type { ReceiptKeyring } from "./receipt-seal";
 import type { Result } from "./result";
 
 // ── Errors from external systems ─────────────────────────────────────────────
@@ -17,6 +18,10 @@ export interface ProcessRequest {
   readonly env?: Readonly<Record<string, string>>;
   readonly stdin?: string;
   readonly timeoutMs?: number;
+  /** Called with each stdout/stderr chunk as it arrives, for live logs. The result still holds all output. */
+  readonly onOutput?: (chunk: string) => void;
+  /** Aborting it stops the child's process group (SIGTERM, then SIGKILL) like a timeout does. */
+  readonly abort?: AbortSignal;
 }
 /** Check `timedOut` before `exitCode`: a timed-out child may still report 0. */
 export interface ProcessResult {
@@ -155,15 +160,47 @@ export interface TaskSpec {
   readonly maxBudgetUsd: number;
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
+  /** Resumes an existing builder session ID (Probe-and-Resume, arXiv:2610.21088). */
+  readonly resumeSessionId?: string;
 }
 export interface TaskOutcome {
   readonly summary: string;
   readonly usage: AgentUsage;
   readonly turns: number;
   readonly sessionId: string;
+  /** Tool calls the permission policy refused, one line each. */
+  readonly denied?: readonly string[];
 }
 
 export interface AgentRunner {
   decide<T>(request: DecideRequest<T>): Promise<Result<Decision<T>, AgentFailure>>;
   runTask(spec: TaskSpec): Promise<Result<TaskOutcome, AgentFailure>>;
+}
+
+/** Generic F5-compliant workspace/state I/O and argv process runner port for CLI use cases. */
+export interface WorkspaceStore {
+  readonly home: string;
+  readonly cwd: string;
+  /** Root directory of the installed Shipwright package (resolved by the adapter). */
+  readonly packageRoot?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** Seals receipts and checks who sealed them. Without it, no receipt verifies (ADR-0044). */
+  readonly receiptKeys?: ReceiptKeyring;
+  readText(path: string): Promise<string | null>;
+  writeText(path: string, content: string, mode?: number): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  listDir(dir: string): Promise<readonly string[]>;
+  remove(path: string): Promise<void>;
+  run(
+    argv: readonly string[],
+    opts?: { readonly cwd?: string; readonly stdin?: string; readonly timeoutMs?: number },
+  ): Promise<ProcessResult>;
+  spawnDetached?(
+    argv: readonly string[],
+    opts?: {
+      readonly cwd?: string;
+      readonly logPath?: string;
+      readonly env?: Readonly<Record<string, string | undefined>>;
+    },
+  ): Promise<number>;
 }

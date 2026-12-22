@@ -1,3 +1,4 @@
+import { trimChars } from "../../../../shared/kernel/text";
 import type { Flow } from "./config";
 import type { WebFramework } from "./detect";
 
@@ -16,7 +17,7 @@ interface Router {
 }
 
 const indexless = (p: string): string => p.replace(/(^|\/)index$/, "").replace(/\/$/, "");
-const groups = (p: string): string => p.replace(/\([^/)]*\)\/?/g, "");
+const groups = (p: string): string => p.replace(/\([^/()]*\)\/?/g, "");
 
 const ROUTERS: Partial<Record<WebFramework, readonly Router[]>> = {
   next: [
@@ -49,7 +50,7 @@ const ROUTERS: Partial<Record<WebFramework, readonly Router[]>> = {
 
 const DYNAMIC = /\[|\]|(^|\/)[:$]/;
 /** Private (_x) and parallel (@x) folders and error pages are not pages to visit. */
-const NOT_A_PAGE = /(^|\/)[_@]|(^|\/)(404|500)$/;
+const NOT_A_PAGE = /(?:^|\/)(?:[_@]|(?:404|500)$)/;
 
 function routeOf(framework: WebFramework, file: string): string | null {
   for (const router of ROUTERS[framework] ?? []) {
@@ -62,9 +63,9 @@ function routeOf(framework: WebFramework, file: string): string | null {
   return null;
 }
 
-/** Up to MAX_ROUTES pages a change touched, always starting with "/" as the smoke page. */
-export function changedRoutes(framework: WebFramework, changed: readonly string[]): string[] {
-  const routes = ["/"];
+/** Up to MAX_ROUTES pages a change actually touched (without the unconditional "/" fallback). */
+export function touchedRoutes(framework: WebFramework, changed: readonly string[]): string[] {
+  const routes: string[] = [];
   for (const file of changed) {
     const route = routeOf(framework, file);
     if (route !== null && !routes.includes(route)) routes.push(route);
@@ -73,10 +74,19 @@ export function changedRoutes(framework: WebFramework, changed: readonly string[
   return routes;
 }
 
+/** Up to MAX_ROUTES pages a change touched, always starting with "/" as the smoke page. */
+export function changedRoutes(framework: WebFramework, changed: readonly string[]): string[] {
+  const routes = ["/"];
+  for (const route of touchedRoutes(framework, changed)) {
+    if (!routes.includes(route)) routes.push(route);
+    if (routes.length >= MAX_ROUTES) break;
+  }
+  return routes;
+}
+
 /** A screenshot name for a route: "/" is "home", "/settings/profile" is "settings-profile". */
 export function slugOf(route: string): string {
-  const slug = route
-    .replace(/^\/+|\/+$/g, "")
+  const slug = trimChars(route, "/")
     .replace(/[^A-Za-z0-9]+/g, "-")
     .slice(0, 50);
   return slug === "" ? "home" : slug;

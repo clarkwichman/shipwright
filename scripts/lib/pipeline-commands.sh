@@ -8,7 +8,9 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/claude-usage.sh"
 # shellcheck source=env-cache.sh
 [[ -f "$(dirname "${BASH_SOURCE[0]}")/env-cache.sh" ]] && source "$(dirname "${BASH_SOURCE[0]}")/env-cache.sh"  # ADR-0020
-[[ -n "${_MODULE_PIPELINE_COMMANDS_LOADED:-}" ]] && return 0; _MODULE_PIPELINE_COMMANDS_LOADED=1
+# shellcheck source=lib/untrusted.sh
+[[ -f "$(dirname "${BASH_SOURCE[0]}")/untrusted.sh" ]] && source "$(dirname "${BASH_SOURCE[0]}")/untrusted.sh"
+[[ -n "${_MODULE_PIPELINE_COMMANDS_LOADED:-}" ]] && return 0; _MODULE_PIPELINE_COMMANDS_LOADED=1; source "$(dirname "${BASH_SOURCE[0]}")/gh-write.sh"
 
 # ─── Defaults (needed if sourced independently) ──────────────────────────────
 SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
@@ -18,8 +20,10 @@ STATE_DIR="${STATE_DIR:-$PROJECT_ROOT/.claude}"
 STATE_FILE="${STATE_FILE:-$STATE_DIR/pipeline-state.md}"
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-$STATE_DIR/pipeline-artifacts}"
 
-# Variables that pipeline_start references (set by sw-pipeline.sh, defaults here for safety)
-COST_MODEL_RATES="${COST_MODEL_RATES:-'{\"opus\":{\"input\":15,\"output\":75},\"sonnet\":{\"input\":3,\"output\":15},\"haiku\":{\"input\":0.25,\"output\":1.25}}'}"
+# Per-million USD fallback rates for _pipeline_total_cost and dry-run cost estimation when
+# sw-cost.sh is not loaded; keep in sync with _DEFAULT_*_PER_M in scripts/sw-cost.sh.
+_PIPELINE_DEFAULT_COST_MODEL_RATES='{"opus":{"input":5,"output":25},"sonnet":{"input":3,"output":15},"haiku":{"input":1,"output":5}}'
+COST_MODEL_RATES="${COST_MODEL_RATES:-$_PIPELINE_DEFAULT_COST_MODEL_RATES}"
 SELF_HEAL_COUNT="${SELF_HEAL_COUNT:-0}"
 TOTAL_INPUT_TOKENS="${TOTAL_INPUT_TOKENS:-0}"
 TOTAL_OUTPUT_TOKENS="${TOTAL_OUTPUT_TOKENS:-0}"
@@ -80,13 +84,21 @@ pipeline_post_completion_cleanup() {
         fi
     fi
 
-    # 2. Clear per-run intelligence artifacts (not needed after completion)
+    # 2. Clear per-run intelligence & control artifacts (not needed after completion)
     local intel_files=(
         "${ARTIFACTS_DIR}/classified-findings.json"
         "${ARTIFACTS_DIR}/reassessment.json"
         "${ARTIFACTS_DIR}/skip-stage.txt"
         "${ARTIFACTS_DIR}/human-message.txt"
     )
+    if [[ -n "${PIPELINE_CONTROL_DIR:-}" ]]; then
+        intel_files+=(
+            "${PIPELINE_CONTROL_DIR}/reassessment.json"
+            "${PIPELINE_CONTROL_DIR}/skip-stage.txt"
+            "${PIPELINE_CONTROL_DIR}/human-message.txt"
+            "${PIPELINE_CONTROL_DIR}/composed-pipeline.json"
+        )
+    fi
     local f
     for f in "${intel_files[@]}"; do
         if [[ -f "$f" ]]; then
@@ -203,7 +215,7 @@ pipeline_cleanup_worktree() {
             fi
             # Clean up the remote branch (if it was pushed)
             if [[ -n "$_wt_branch" && "${NO_GITHUB:-}" != "true" ]]; then
-                git push origin --delete "$_wt_branch" 2>/dev/null || true
+                sw_git_push origin --delete "$_wt_branch" 2>/dev/null || true
             fi
         else
             warn "Pipeline failed — worktree preserved for inspection: ${DIM}${worktree_path}${RESET}"
@@ -341,8 +353,8 @@ run_dry_run() {
 
     # Calculate cost based on selected model
     local input_rate output_rate input_cost output_cost total_cost
-    input_rate=$(echo "$COST_MODEL_RATES" | jq -r ".${stage_model}.input // 3" 2>/dev/null || echo "3")
-    output_rate=$(echo "$COST_MODEL_RATES" | jq -r ".${stage_model}.output // 15" 2>/dev/null || echo "15")
+    input_rate=$(echo "$COST_MODEL_RATES" | jq -r --arg m "$stage_model" '.[$m].input // 3' 2>/dev/null || echo "3")
+    output_rate=$(echo "$COST_MODEL_RATES" | jq -r --arg m "$stage_model" '.[$m].output // 15' 2>/dev/null || echo "15")
 
     # Cost calculation: tokens per million * rate
     input_cost=$(awk -v tokens="$input_tokens_estimate" -v rate="$input_rate" 'BEGIN{printf "%.4f", (tokens / 1000000) * rate}')
@@ -355,12 +367,12 @@ run_dry_run() {
     echo -e "  ${BOLD}Estimated Cost:${RESET}         \$$total_cost USD"
     echo ""
 
-    # Validate composed pipeline if intelligence is enabled
-    if [[ -f "$ARTIFACTS_DIR/composed-pipeline.json" ]] && type composer_validate_pipeline >/dev/null 2>&1; then
+    # Validate composed pipeline if intelligence is enabled (control dir only, never worktree)
+    if [[ -n "${PIPELINE_CONTROL_DIR:-}" && -f "${PIPELINE_CONTROL_DIR}/composed-pipeline.json" ]] && type composer_validate_pipeline >/dev/null 2>&1; then
         echo -e "${BLUE}${BOLD}━━━ Intelligence-Composed Pipeline ━━━${RESET}"
         echo ""
 
-        if composer_validate_pipeline "$(cat "$ARTIFACTS_DIR/composed-pipeline.json" 2>/dev/null || echo "")" 2>/dev/null; then
+        if composer_validate_pipeline "$(cat "${PIPELINE_CONTROL_DIR}/composed-pipeline.json" 2>/dev/null || echo "")" 2>/dev/null; then
             echo -e "  ${GREEN}✓${RESET} Composed pipeline is valid"
         else
             echo -e "  ${YELLOW}⚠${RESET} Composed pipeline validation failed (will use template defaults)"
@@ -680,6 +692,40 @@ pipeline_prepare_env() {
     return 0
 }
 
+# Fetch, gate, and sanitize the issue title on CI resume (same trust boundary as stage_intake).
+_pipeline_resume_fetch_goal() {
+    local issue_num="$1"
+    local gh_timeout raw_meta raw_title="" resume_labels="${ISSUE_LABELS:-}"
+    gh_timeout="$(_config_get_int "network.gh_timeout" 30 2>/dev/null || echo 30)"
+    raw_meta=$(_timeout "$gh_timeout" gh issue view "$issue_num" --json title,labels 2>/dev/null || true)
+    if [[ -n "$raw_meta" ]] && jq empty <<< "$raw_meta" 2>/dev/null; then
+        raw_title=$(printf '%s' "$raw_meta" | jq -r '.title // ""' 2>/dev/null || true)
+        resume_labels=$(printf '%s' "$raw_meta" | jq -r '[.labels[].name] | join(",")' 2>/dev/null || true)
+        [[ "$resume_labels" == "null" ]] && resume_labels=""
+        if [[ -n "$resume_labels" ]]; then
+            ISSUE_LABELS="$resume_labels"
+            export ISSUE_LABELS
+        fi
+    fi
+    if [[ -z "$raw_title" ]]; then
+        raw_title=$(_timeout "$gh_timeout" gh issue view "$issue_num" --json title --jq '.title' 2>/dev/null || echo "Issue #${issue_num}")
+    fi
+    if type untrusted_gate_input >/dev/null 2>&1; then
+        local _untrusted_reason=""
+        if ! _untrusted_reason=$(untrusted_gate_input "${ISSUE_LABELS:-}" "$raw_title" 2>&1); then
+            error "Issue #$issue_num: ${_untrusted_reason}"
+            emit_event "intake.untrusted_refused" "issue=$issue_num"
+            return 1
+        fi
+        [[ -n "$_untrusted_reason" ]] && warn "Issue #$issue_num: ${_untrusted_reason}"
+    fi
+    if type untrusted_sanitize >/dev/null 2>&1; then
+        GOAL=$(printf '%s' "$raw_title" | untrusted_sanitize | tr '\n\t' '  ')
+    else
+        GOAL="$raw_title"
+    fi
+}
+
 pipeline_start() {
     # Detach mode: spawn in tmux and return
     if [[ "${DETACH:-false}" == "true" ]]; then
@@ -793,6 +839,14 @@ pipeline_start() {
         fi
     fi
 
+    # Clear stale worktree artifacts at fresh pipeline start so nothing planted in the
+    # checkout before start can steer or pollute this run (#8787).
+    if [[ "$DRY_RUN" != "true" && "$RESUME_FROM_CHECKPOINT" != "true" && -z "${COMPLETED_STAGES:-}" ]]; then
+        if [[ -n "${ARTIFACTS_DIR:-}" && -d "$ARTIFACTS_DIR" ]]; then
+            rm -rf "${ARTIFACTS_DIR:?}"/* "${ARTIFACTS_DIR:?}"/.[!.]* "${ARTIFACTS_DIR:?}"/..?* 2>/dev/null || true
+        fi
+    fi
+
     # Pre-flight checks
     preflight_checks || exit 1
 
@@ -892,7 +946,7 @@ pipeline_start() {
 
         # Restore GOAL from issue if not already set
         if [[ -z "$GOAL" && -n "$ISSUE_NUMBER" ]]; then
-            GOAL=$(_timeout "$(_config_get_int "network.gh_timeout" 30 2>/dev/null || echo 30)" gh issue view "$ISSUE_NUMBER" --json title --jq '.title' 2>/dev/null || echo "Issue #${ISSUE_NUMBER}")
+            _pipeline_resume_fetch_goal "$ISSUE_NUMBER" || return 1
             info "CI resume: goal from issue — ${GOAL}"
         fi
 
@@ -1028,8 +1082,11 @@ pipeline_start() {
     fi
 
 
-    run_pipeline
-    local exit_code=$?
+    # `|| exit_code=$?`, not a bare call: under `set -e` a failed run_pipeline exited right here, so a
+    # failed run never reached the failure notice, the cost ledger row or the outcome learning below.
+    # Stages already run in a conditional (run_stage_with_retry), so this does not change how they fail.
+    local exit_code=0
+    run_pipeline || exit_code=$?
     PIPELINE_EXIT_CODE="$exit_code"
 
     # Compute total cost for pipeline.completed (prefer actual from Claude when available)
@@ -1076,34 +1133,13 @@ pipeline_start() {
             update_pipeline_status "${SHIPWRIGHT_PIPELINE_ID}" "completed" "${PIPELINE_SLOWEST_STAGE:-}" "complete" "${total_dur_s:-0}" 2>/dev/null || true
         fi
 
-        # Auto-ingest pipeline outcome into recruit profiles
-        if [[ -x "$SCRIPT_DIR/sw-recruit.sh" ]]; then
-            bash "$SCRIPT_DIR/sw-recruit.sh" ingest-pipeline 1 2>/dev/null || true
-        fi
-
         # Capture success patterns to memory (learn what works — parallel the failure path)
         if [[ -x "$SCRIPT_DIR/sw-memory.sh" ]]; then
             bash "$SCRIPT_DIR/sw-memory.sh" capture "$STATE_FILE" "$ARTIFACTS_DIR" 2>/dev/null || true
         fi
-        # Record RL episode for cross-session learning (Phase 7)
-        if type rl_record_from_pipeline >/dev/null 2>&1; then
-            rl_record_from_pipeline true "$((SELF_HEAL_COUNT + 1))" "${total_cost:-0}" \
-                "${INTELLIGENCE_LANGUAGE:-}" "${INTELLIGENCE_COMPLEXITY:-}" \
-                "${INTELLIGENCE_ISSUE_TYPE:-}" "[]" "[]" 2>/dev/null || true
-        fi
-        # Autoresearch RL Phase 8: aggregate rewards, update bandits, learn policy
-        if type reward_aggregate_pipeline >/dev/null 2>&1; then
-            reward_aggregate_pipeline "${PIPELINE_JOB_ID:-$$}" "${INTELLIGENCE_LANGUAGE:-unknown}" "${INTELLIGENCE_COMPLEXITY:-medium}" 2>/dev/null || true
-        fi
         # Track memory effectiveness — close the feedback loop on injected memories
         if type memeff_on_pipeline_complete >/dev/null 2>&1; then
             memeff_on_pipeline_complete "${PIPELINE_JOB_ID:-$$}" "success" "" 2>/dev/null || true
-        fi
-        if type bandit_update >/dev/null 2>&1; then
-            bandit_update "model" "${CURRENT_STAGE_ID:-build}:${MODEL:-opus}" "success" 2>/dev/null || true
-        fi
-        if type policy_learn_from_history >/dev/null 2>&1; then
-            policy_learn_from_history 2>/dev/null || true
         fi
         # Update memory baselines with successful run metrics
         if type memory_update_metrics >/dev/null 2>&1; then
@@ -1121,6 +1157,29 @@ pipeline_start() {
             fi
         fi
     else
+        # Single TS failure classification written once to the run record (#8815).
+        if [[ -n "${ARTIFACTS_DIR:-}" && ! -f "${ARTIFACTS_DIR}/failure-classification.json" ]]; then
+            local _fc_bun="${SW_BUN:-bun}"
+            local _fc_cli="${SW_TS_CLI:-$(cd "${SCRIPT_DIR}/.." && pwd)/src/cli.ts}"
+            local _fc_log=""
+            for _fc_cand in                 "${ARTIFACTS_DIR}/.claude-tokens-${CURRENT_STAGE_ID:-build}.log"                 "${ARTIFACTS_DIR}/test-results.log"                 "${ARTIFACTS_DIR}/failure-reason.txt"; do
+                [[ -s "$_fc_cand" ]] && { _fc_log="$_fc_cand"; break; }
+            done
+            if [[ -n "$_fc_log" ]] && command -v "$_fc_bun" >/dev/null 2>&1; then
+                local _fc_json="" _fc_rc=0
+                _fc_json=$("$_fc_bun" "$_fc_cli" failure classify --log "$_fc_log" --json 2>/dev/null) || _fc_rc=$?
+                if [[ ( "$_fc_rc" -eq 0 || "$_fc_rc" -eq 3 ) && -n "$_fc_json" ]]; then
+                    local _fc_cls
+                    _fc_cls=$(printf '%s' "$_fc_json" | jq -r '.class // empty' 2>/dev/null || true)
+                    if [[ -n "$_fc_cls" ]]; then
+                        mkdir -p "$ARTIFACTS_DIR"
+                        local _fc_tmp="${ARTIFACTS_DIR}/.failure-classification.json.tmp.$$"
+                        printf '%s\n' "$_fc_json" > "$_fc_tmp" && mv "$_fc_tmp" "${ARTIFACTS_DIR}/failure-classification.json" 2>/dev/null || rm -f "$_fc_tmp"
+                        LAST_STAGE_ERROR_CLASS="$_fc_cls"
+                    fi
+                fi
+            fi
+        fi
         notify "Pipeline Failed" "Goal: ${GOAL}\nFailed at: ${CURRENT_STAGE_ID:-unknown}" "error"
         emit_event "pipeline.completed" \
             "issue=${ISSUE_NUMBER:-0}" \
@@ -1147,30 +1206,9 @@ pipeline_start() {
             update_pipeline_status "${SHIPWRIGHT_PIPELINE_ID}" "failed" "${CURRENT_STAGE_ID:-unknown}" "failed" "${total_dur_s:-0}" 2>/dev/null || true
         fi
 
-        # Auto-ingest pipeline outcome into recruit profiles
-        if [[ -x "$SCRIPT_DIR/sw-recruit.sh" ]]; then
-            bash "$SCRIPT_DIR/sw-recruit.sh" ingest-pipeline 1 2>/dev/null || true
-        fi
-
-        # Record RL episode for cross-session learning (Phase 7 — failure case)
-        if type rl_record_from_pipeline >/dev/null 2>&1; then
-            rl_record_from_pipeline false "$((SELF_HEAL_COUNT + 1))" "${total_cost:-0}" \
-                "${INTELLIGENCE_LANGUAGE:-}" "${INTELLIGENCE_COMPLEXITY:-}" \
-                "${INTELLIGENCE_ISSUE_TYPE:-}" "[]" "[]" 2>/dev/null || true
-        fi
-        # Autoresearch RL Phase 8: aggregate rewards, update bandits, learn policy (failure case)
-        if type reward_aggregate_pipeline >/dev/null 2>&1; then
-            reward_aggregate_pipeline "${PIPELINE_JOB_ID:-$$}" "${INTELLIGENCE_LANGUAGE:-unknown}" "${INTELLIGENCE_COMPLEXITY:-medium}" 2>/dev/null || true
-        fi
         # Track memory effectiveness — close the feedback loop on injected memories (failure case)
         if type memeff_on_pipeline_complete >/dev/null 2>&1; then
             memeff_on_pipeline_complete "${PIPELINE_JOB_ID:-$$}" "failure" "${CURRENT_STAGE_ID:-unknown}" 2>/dev/null || true
-        fi
-        if type bandit_update >/dev/null 2>&1; then
-            bandit_update "model" "${CURRENT_STAGE_ID:-build}:${MODEL:-opus}" "failure" 2>/dev/null || true
-        fi
-        if type policy_learn_from_history >/dev/null 2>&1; then
-            policy_learn_from_history 2>/dev/null || true
         fi
 
         # Capture failure learnings to memory
@@ -1281,7 +1319,6 @@ pipeline_start() {
         (
             optimize_tune_templates 2>/dev/null
             optimize_learn_iterations 2>/dev/null
-            optimize_route_models 2>/dev/null
             optimize_learn_risk_keywords 2>/dev/null
         ) &
     fi
@@ -1357,9 +1394,8 @@ pipeline_start() {
 # ─── Resume, Status, Abort Commands ────────────────────────────────
 pipeline_resume() {
     setup_dirs
-    resume_state
-    echo ""
-    run_pipeline
+    export PIPELINE_RESUMING=true
+    resume_state; echo ""; run_pipeline
 }
 
 pipeline_status() {
@@ -1501,10 +1537,9 @@ pipeline_abort() {
     current_status=$(sed -n 's/^status: *//p' "$STATE_FILE" | head -1)
 
     if [[ "$current_status" == "complete" || "$current_status" == "aborted" ]]; then
-        info "Pipeline already $current_status."
-        return
+        info "Pipeline already $current_status."; return
     fi
-
+    pipeline_base_release "${PROJECT_ROOT:-.}" 2>/dev/null || true
     resume_state 2>/dev/null || true
     _pipeline_signal_running
     PIPELINE_STATUS="aborted"

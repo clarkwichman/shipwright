@@ -3,24 +3,24 @@
 # Install: brew install sethdford/shipwright/shipwright
 
 class Shipwright < Formula
-  desc "Orchestrate autonomous Claude Code agent teams in tmux"
-  homepage "https://github.com/sethdford/shipwright"
-  version "4.1.0"
+  desc "Self-verifying autonomous software factory with Z3 proofs, RefineAct guards, and SLSA receipts"
+  homepage "https://sethdford.github.io/shipwright"
+  version "18.0.0"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/sethdford/shipwright/releases/download/v#{version}/shipwright-darwin-arm64.tar.gz"
-      sha256 "48d6362527881411f1de44b01cb235f988fb8489bf2da8c150b2ade2cf897c1c"
+      sha256 "41cb8c58dbe4951f5a8a5345efa6536842ac9df0663d3002fc15b234d5d5a06f"
     else
       url "https://github.com/sethdford/shipwright/releases/download/v#{version}/shipwright-darwin-x86_64.tar.gz"
-      sha256 "48d6362527881411f1de44b01cb235f988fb8489bf2da8c150b2ade2cf897c1c"
+      sha256 "41cb8c58dbe4951f5a8a5345efa6536842ac9df0663d3002fc15b234d5d5a06f"
     end
   end
 
   on_linux do
     url "https://github.com/sethdford/shipwright/releases/download/v#{version}/shipwright-linux-x86_64.tar.gz"
-    sha256 "48d6362527881411f1de44b01cb235f988fb8489bf2da8c150b2ade2cf897c1c"
+    sha256 "41cb8c58dbe4951f5a8a5345efa6536842ac9df0663d3002fc15b234d5d5a06f"
   end
 
   depends_on "bash"
@@ -34,9 +34,12 @@ class Shipwright < Formula
     libexec.install "templates" if Dir.exist?("templates")
     libexec.install "tmux" if Dir.exist?("tmux")
     libexec.install "config" if Dir.exist?("config")
-    # TypeScript CLI (scripts/sw runs `bun SCRIPT_DIR/../src/cli.ts`; src/main.ts imports ../package.json)
+    # TypeScript CLI + bundled standalone entry + built dashboard
     libexec.install "src" if Dir.exist?("src")
+    libexec.install "dist" if Dir.exist?("dist")
+    libexec.install "dashboard" if Dir.exist?("dashboard")
     libexec.install "package.json" if File.exist?("package.json")
+    libexec.install "SECURITY.md" if File.exist?("SECURITY.md")
     (libexec/".claude").install Dir[".claude/agents"] if Dir.exist?(".claude/agents")
     (libexec/".claude").install Dir[".claude/hooks"] if Dir.exist?(".claude/hooks")
 

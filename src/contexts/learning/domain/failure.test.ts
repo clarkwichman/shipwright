@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { classifyFailure, failureFingerprint, lastErrorLine, RULE_PATTERNS } from "./failure";
+import { classifyFailure, failureFingerprint, RULE_PATTERNS } from "./failure";
+import { lastErrorLine } from "./failure-lines";
 
 describe("classifyFailure", () => {
   test("a typed kind wins over text", () => {
@@ -84,6 +85,13 @@ describe("escalations come only from structured error lines (#8696)", () => {
         text: "HTTP 404: Not Found (https://api.github.com/repos/o/r/issues/999)",
       }),
     ).toBe("invalid_input");
+  });
+
+  test("a closed issue or an already-met goal is invalid input, so it is never retried", () => {
+    const closed = "  ✗ Stage intake failed: issue #9060 is closed; not starting a pipeline";
+    const done = "  ✗ Stage build failed: already done: the goal is already met on the base";
+    expect(classifyFailure({ text: closed })).toBe("invalid_input");
+    expect(classifyFailure({ text: done })).toBe("invalid_input");
   });
 });
 
@@ -187,4 +195,40 @@ describe("rule patterns are bounded (review finding 1, boundedness guard)", () =
       expect(pattern.source).not.toMatch(unbounded);
     }
   });
+});
+
+describe("hardened failure classification (#8674)", () => {
+  test("trusted httpStatus and apiErrorCode outrank log text", () => {
+    expect(classifyFailure({ httpStatus: 503, text: "TypeError: oops" })).toBe("transient");
+    expect(classifyFailure({ httpStatus: 401, text: "rate limit" })).toBe("auth");
+    expect(classifyFailure({ apiErrorCode: "overloaded_error", text: "plain error" })).toBe(
+      "transient",
+    );
+  });
+
+  test("forged quoted transient tokens in prose or test expectations do not trigger transient retries", () => {
+    expect(
+      classifyFailure({ text: 'AssertionError: expected "HTTP 503" to equal "HTTP 200"' }),
+    ).toBe("unknown");
+    expect(classifyFailure({ text: "Issue body mentions 'ECONNRESET' in docs" })).toBe("unknown");
+    expect(classifyFailure({ text: "API Error: 503 Service Unavailable" })).toBe("transient");
+    expect(classifyFailure({ text: '{"status":429,"error":"busy"}' })).toBe("transient");
+  });
+
+  test("normalizes OSC 8 hyperlinks, CR spinner overwrites, timestamp prefixes, and 4+ zero-width chars", () => {
+    const zw = "\u200B\u200C\u200D\uFEFF\u2060";
+    const osc = "\x1b]8;;https://example.com\x07API Error: 401 unauthorized\x1b]8;;\x07";
+    expect(classifyFailure({ text: `[2026-12-20 01:02:03] ${zw}${osc}`, normalize: true })).toBe(
+      "auth",
+    );
+    expect(
+      classifyFailure({ text: "spinning...\rAPI Error: 503 Service Unavailable", normalize: true }),
+    ).toBe("transient");
+  });
+});
+
+test("the pipeline's own budget stop is a budget failure, not an unknown one", () => {
+  const text =
+    "Stage plan failed: Daily budget exhausted ($2.14 of $1.00 spent); not starting plan";
+  expect(classifyFailure({ text })).toBe("budget");
 });

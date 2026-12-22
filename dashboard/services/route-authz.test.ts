@@ -9,13 +9,22 @@ import {
   MUTATING_ROUTES,
   normalizeRole,
   PUBLIC_MUTATIONS,
-  resolveRole,
   ROLE_PERMISSIONS,
+  resolveRole,
   UNCLASSIFIED_PERMISSION,
 } from "./route-authz";
 
 const DASHBOARD = join(__dirname, "..");
-const SOURCES = ["server.ts", "routes/join.ts"];
+const SOURCES = [
+  "server.ts",
+  "routes/frontier.ts",
+  "routes/join.ts",
+  "routes/gates.ts",
+  "routes/interventions.ts",
+  "routes/machines.ts",
+  "routes/notifications.ts",
+  "routes/team.ts",
+];
 const MUTATING = /req\.method === "(POST|PUT|PATCH|DELETE)"/g;
 
 /** A concrete path that a route regex matches: \d+ becomes 1, [^/]+ becomes x. */
@@ -156,7 +165,10 @@ describe("authorizeRequest", () => {
     const op = (m: string, p: string) => authorizeRequest(request(m, p), ctx("operator"));
     expect(op("POST", "/api/intervention/12/abort")).toBeNull();
     expect(op("POST", "/api/approval-gates/12/approve")).toBeNull();
+    expect(op("POST", "/api/frontier/hitl")).toBeNull();
+    expect(op("POST", "/api/sre/trigger")).toBeNull();
     expect(op("POST", "/api/daemon/stop")).toBeNull();
+    expect(op("POST", "/api/otlp/v1/traces")?.status).toBe(403);
     expect(op("POST", "/api/rbac")?.status).toBe(403);
     expect(op("POST", "/api/notifications/webhook")?.status).toBe(403);
     expect(op("DELETE", "/api/machines/m1")?.status).toBe(403);

@@ -41,7 +41,7 @@ setup_mock_data() {
     # Daemon state with active pipelines and queue
     cat > "$MOCK_DIR/daemon-state.json" << DEOF
 {
-  "pid": 99999,
+  "pid": $$,
   "started_at": "$(date -u -v-2H +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d "2 hours ago" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2026-02-16T21:00:00Z")",
   "max_parallel": 4,
   "poll_interval": 30,
@@ -386,21 +386,21 @@ test_logs() {
 test_websocket() {
     if ! command -v bun &>/dev/null; then return 0; fi
     local result
-    result=$(bun -e "
-const ws = new WebSocket('$WS_URL');
+    result=$(WS_URL="$WS_URL" bun -e '
+const ws = new WebSocket(process.env.WS_URL);
 let ok = false;
 ws.onopen = () => { ok = true; };
 ws.onmessage = (e) => {
   const d = JSON.parse(e.data);
   if (d.daemon && d.pipelines) {
-    console.log('WS_OK');
+    console.log("WS_OK");
     ws.close();
     process.exit(0);
   }
 };
 ws.onerror = () => process.exit(1);
 setTimeout(() => process.exit(ok ? 0 : 1), 4000);
-" 2>/dev/null)
+' 2>/dev/null)
     echo "$result" | grep >/dev/null "WS_OK"
 }
 
@@ -579,9 +579,9 @@ echo ""
 
 echo -e "${CYAN}${BOLD}════════════════════════════════════════════════════${RESET}"
 if [[ "$FAIL" -eq 0 ]]; then
-    echo -e "${GREEN}${BOLD}  All ${TOTAL} tests passed ✓${RESET}"
+    echo -e "${GREEN}${BOLD}  All ${TOTAL} tests passed${RESET}"
 else
-    echo -e "${RED}${BOLD}  ${FAIL}/${TOTAL} tests failed${RESET}"
+    echo -e "${RED}${BOLD}  ${FAIL} of ${TOTAL} tests failed${RESET}"
     echo ""
     for f in "${FAILURES[@]}"; do
         echo -e "  ${RED}✗${RESET} $f"

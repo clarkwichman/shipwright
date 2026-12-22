@@ -1,0 +1,175 @@
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { parsePipelineStateMarkdown } from "../../contexts/delivery";
+import type {
+  DaemonWorkerPort,
+  JobPollResult,
+  SpawnedJob,
+  SpawnPipelineSpec,
+} from "../../contexts/orchestration";
+import type { AdapterError, ProcessRunner } from "../../shared/kernel/ports";
+import { err, ok, type Result } from "../../shared/kernel/result";
+import { fetchBase, newestBase } from "../git/base-branch";
+import { runOrFail } from "../process/run-or-fail";
+
+const ATTEMPT_MARK = "\n══ Shipwright daemon, attempt ";
+
+/** The part of an issue's log that its latest attempt wrote. */
+const lastAttempt = (log: string): string => {
+  const at = log.lastIndexOf(ATTEMPT_MARK);
+  return at < 0 ? log : log.slice(log.indexOf("\n", at + 1) + 1);
+};
+
+interface RunningHandle {
+  readonly proc: ReturnType<typeof Bun.spawn>;
+  readonly logPath: string;
+  exited: boolean;
+  exitCode: number;
+  stopping: boolean;
+}
+
+function buildPipelineArgv(scriptDir: string, spec: SpawnPipelineSpec): string[] {
+  const swBin = join(scriptDir, "sw");
+  const entry = existsSync(swBin)
+    ? [swBin, "pipeline"]
+    : [process.execPath, join(scriptDir, "..", "src", "cli.ts"), "pipeline"];
+  return [
+    ...entry,
+    "start",
+    "--issue",
+    String(spec.issue),
+    "--pipeline",
+    spec.template,
+    ...(spec.baseBranch ? ["--base", spec.baseBranch] : []),
+    ...(spec.skipGates ? ["--skip-gates"] : []),
+    ...(spec.model ? ["--model", spec.model] : []),
+    ...(spec.effortLevel ? ["--effort", spec.effortLevel] : []),
+    ...(spec.fallbackModel ? ["--fallback-model", spec.fallbackModel] : []),
+  ];
+}
+
+/** The stage at which the pipeline in `worktree` waits for a person, from its own state file. */
+function waitingStage(worktree: string): string | null {
+  const file = join(worktree, ".claude", "pipeline-state.md");
+  if (!existsSync(file)) return null;
+  const state = parsePipelineStateMarkdown(readFileSync(file, "utf8"));
+  const stage = state.currentStage ?? "";
+  return state.status === "waiting_approval" && /^[a-z_]+$/.test(stage) ? stage : null;
+}
+
+/** Spawns isolated git worktrees and `shipwright pipeline` child workers for `shipwright daemon`. */
+export class ProcessDaemonWorker implements DaemonWorkerPort {
+  private readonly handles = new Map<number, RunningHandle>();
+
+  constructor(
+    private readonly runner: ProcessRunner,
+    private readonly cwd: string,
+    private readonly scriptDir: string,
+    private readonly stateDir: string,
+    private readonly env: Readonly<Record<string, string | undefined>>,
+  ) {}
+
+  /** Nobody pulls on a daemon's machine: without this fetch every issue starts from old code. */
+  private async upToDateBase(baseBranch: string): Promise<string> {
+    const git = (args: readonly string[]) =>
+      runOrFail(this.runner, { argv: ["git", ...args], cwd: this.cwd, timeoutMs: 60_000 });
+    await fetchBase(git, baseBranch);
+    return (await newestBase(git, baseBranch)) ?? baseBranch;
+  }
+
+  private async ensureWorktree(
+    spec: SpawnPipelineSpec,
+  ): Promise<Result<{ readonly worktree: string; readonly branch: string }, AdapterError>> {
+    const worktreeRoot = join(this.stateDir, "worktrees");
+    const worktree = join(worktreeRoot, `daemon-issue-${spec.issue}`);
+    const branch = `daemon/issue-${spec.issue}`;
+    mkdirSync(worktreeRoot, { recursive: true });
+    // Queued again instead of approved: start over, not on top of the run that was waiting.
+    if (waitingStage(worktree)) await this.cleanupWorktree(worktree, branch);
+    if (!existsSync(worktree)) {
+      const from = await this.upToDateBase(spec.baseBranch);
+      const wt = await runOrFail(this.runner, {
+        argv: ["git", "worktree", "add", "--no-track", "-B", branch, worktree, from],
+        cwd: this.cwd,
+        timeoutMs: 30_000,
+      });
+      if (wt.exitCode !== 0) {
+        return err({ kind: "failed", message: wt.stderr.trim() || "git worktree add failed" });
+      }
+    }
+    return ok({ worktree, branch });
+  }
+
+  async spawnPipeline(spec: SpawnPipelineSpec): Promise<Result<SpawnedJob, AdapterError>> {
+    const wt = await this.ensureWorktree(spec);
+    if (!wt.ok) return wt;
+    const logDir = join(this.stateDir, "logs");
+    mkdirSync(logDir, { recursive: true });
+    const logPath = join(logDir, `issue-${spec.issue}.log`);
+    // Appended, so a retry keeps the log of the attempt it repeats. One handle for both streams:
+    // opened twice, stdout and stderr write over each other.
+    const log = openSync(logPath, "a");
+    writeSync(log, `${ATTEMPT_MARK}${spec.retryAttempt + 1}, ${new Date().toISOString()}\n`);
+    const proc = Bun.spawn(buildPipelineArgv(this.scriptDir, spec), {
+      cwd: wt.value.worktree,
+      env: { ...this.env, SHIPWRIGHT_STATE_DIR: this.stateDir },
+      stdout: log,
+      stderr: log,
+    });
+    closeSync(log);
+    const handle: RunningHandle = { proc, logPath, exited: false, exitCode: 0, stopping: false };
+    void proc.exited.then((code) => {
+      handle.exited = true;
+      handle.exitCode = code;
+    });
+    this.handles.set(spec.issue, handle);
+    const nowMs = Date.now();
+    return ok({
+      issue: spec.issue,
+      title: spec.title,
+      pid: proc.pid,
+      worktree: wt.value.worktree,
+      branch: wt.value.branch,
+      startedAt: new Date(nowMs).toISOString(),
+      startedEpochSec: Math.floor(nowMs / 1000),
+    });
+  }
+
+  async pollJob(job: SpawnedJob): Promise<JobPollResult> {
+    const handle = this.handles.get(job.issue);
+    if (!handle) return { state: "exited", exitCode: 1, logTail: "worker handle missing" };
+    if (!handle.exited) return { state: "running" };
+    this.handles.delete(job.issue);
+    const tail = existsSync(handle.logPath)
+      ? lastAttempt(readFileSync(handle.logPath, "utf8")).split("\n").slice(-50).join("\n")
+      : "";
+    const waitingAt = waitingStage(job.worktree);
+    return {
+      ...{ state: "exited", exitCode: handle.exitCode, logTail: tail },
+      ...(waitingAt ? { waitingAt } : {}),
+    };
+  }
+
+  async killJob(job: SpawnedJob): Promise<void> {
+    const handle = this.handles.get(job.issue);
+    if (!handle || handle.exited) return;
+    // The first signal lets the pipeline stop its own children; a second call means it hangs.
+    handle.proc.kill(handle.stopping ? "SIGKILL" : "SIGTERM");
+    handle.stopping = true;
+  }
+
+  async cleanupWorktree(worktree: string, branch: string): Promise<void> {
+    if (existsSync(worktree)) {
+      await runOrFail(this.runner, {
+        argv: ["git", "worktree", "remove", "--force", worktree],
+        cwd: this.cwd,
+        timeoutMs: 15_000,
+      });
+    }
+    await runOrFail(this.runner, {
+      argv: ["git", "branch", "-D", branch],
+      cwd: this.cwd,
+      timeoutMs: 10_000,
+    });
+  }
+}

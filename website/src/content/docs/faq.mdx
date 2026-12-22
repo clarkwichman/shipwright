@@ -7,31 +7,35 @@ description: Frequently asked questions about Shipwright.
 
 ### What is Shipwright?
 
-Shipwright is a CLI tool that orchestrates Claude Code agent teams in tmux. It provides a premium dark theme, team session management, autonomous development loops, delivery pipelines, AI-powered intelligence layer, and DORA metrics — everything you need to run multi-agent AI development effectively.
+Shipwright is a self-hosted software factory built in TypeScript on Bun. The current version is v15.0.1, with 127 CLI commands. It takes a GitHub issue through planning, building, testing and review with coding agents, then opens a pull request with a record of what was checked. It also ships verification tools you can run on their own, from Z3 proofs of specs to audits of compiled binaries. See [What v10 to v15 Added](/shipwright/guides/v10-v15-verified-autonomy/).
 
-### What does Shipwright do that Claude Code doesn't?
+### What does Shipwright do that bare coding agents don't?
 
-Claude Code has built-in agent teams support, but Shipwright adds the infrastructure around it:
+Shipwright wraps coding agents in deterministic, fail-closed factory infrastructure:
 
-- **Team templates** — 25 pre-built compositions for common SDLC tasks, plus 9 pipeline templates
-- **Quality gate hooks** — block agents until code passes checks
-- **Delivery pipeline** — full issue-to-PR automation with self-healing builds
-- **Autonomous daemon** — background issue processing with DORA metrics
-- **Repo preparation** — auto-generate configs for any project
-- **Intelligence layer** — AI-powered triage, dynamic pipeline composition, self-optimization, and predictive analytics
-- **tmux theme** — premium dark theme with agent-aware pane borders
+- **Zero-Human-Code-Review & `<250`-LOC PCC Kernel (v7.0)** — Intent-to-Formal-Spec Z3 `unsat`-core compiler, SatisFix 100% `REQ-NNN` traceability & anti-satisficing scanner, spec-first Review-by-Exception (`shipwright exception`), differential Shadow-Twin replay, `246`-LOC 8-gate PCC merge kernel, and progressive canary auto-invariant rollback
+- **Machine-level verification (v13 to v15)** — independent Rust and Lean 4 proof checking, bit-exact overflow proofs, ELF64 binary audits, and a `seccomp-bpf` sandbox. These are commands you run, not pipeline stages
+- **Trust-boundary isolation** — agents never hold `GH_TOKEN` (F9) and cross into your checkout only as judged patches (ADR-0011)
+- **Formal verification & security** — live Z3 SMT proofs (`6/6` built-in theorems incl. `PCC-001`), pure TS AST bug-finding, SpecGuard anti-vacuity/Spec-Lock, and PatchGuard 10-CVE symbolic verification
+- **Runtime & governance safeguards** — RefineAct action automaton, BFT-SpecGuard asymmetric deterministic veto, DecisionDiff silent-decision auditor, JADE-1 Claim DAG, Kill-First BOED, and structural `<UNTRUSTED_DATA>` isolation
+- **Multi-model & interop** — Anthropic, OpenAI, Google Gemini & local vLLM/Ollama routing with hard reviewer decorrelation, native MCP server, and A2A v1.0 SSE
+- **Self-evolving factory** — MGM cross-lineage scaffold evolution gated by BH-FDR + automatic spec-gaming slashing, grounded 4-agent SAGE self-play, and OTLP canary rollback
+
+### Can I prove Shipwright works locally without an API key?
+
+Yes. `shipwright demo` runs 28 checks with no API key. With Bun and Z3 installed, 22 of them should pass anywhere. The other six test the v14 machine-level tools and also need Rust and Lean 4, on Linux. A missing tool shows as a failed check, and the demo then ends with "VERIFICATION FAILED".
 
 ### Is Shipwright free?
 
-Yes. Shipwright is open source under the MIT license. You need your own Anthropic API key (or Claude Code subscription) to use Claude Code itself.
+Yes. Shipwright is open source under the MIT license. You bring your own API keys or subscriptions for the model providers you configure.
 
 ### Do I need tmux?
 
-Yes. Shipwright uses tmux to give each agent its own terminal pane. This is what makes it possible to watch multiple agents working simultaneously. tmux 3.2+ is required.
+No — tmux is **optional**. Autonomous pipelines (`shipwright pipeline`), the background daemon (`shipwright daemon`), CI workflows, and the Control Plane Studio (`shipwright dashboard`) all run headlessly on Bun. Install `tmux 3.2+` only if you want the interactive split-pane viewer (`shipwright session`).
 
 ```bash
-brew install tmux    # macOS
-sudo apt install tmux  # Linux
+brew install tmux      # macOS (optional viewer)
+sudo apt install tmux  # Linux (optional viewer)
 ```
 
 ## Claude Code

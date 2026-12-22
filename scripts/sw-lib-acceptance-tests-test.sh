@@ -40,6 +40,7 @@ case "$sub" in
     materialize)
         answer=$(arg --answer "$@"); manifest=$(arg --manifest "$@"); root=$(arg --root "$@")
         if grep -q NOT_TESTABLE "$answer"; then echo '{"not_testable":"docs only"}' > "$manifest"; exit 0; fi
+        if grep -q NO_BUN "$answer"; then echo "✗ shipwright: 'acceptance' now requires Bun (https://bun.sh)" >&2; exit 1; fi
         if grep -q BAD_ANSWER "$answer"; then echo "✗ acceptance answer rejected; nothing was written:"; echo "  - tests: bad"; exit 1; fi
         if grep -q WORKFLOW_ANSWER "$answer"; then
             mkdir -p "$root/.github/workflows"
@@ -57,6 +58,7 @@ case "$sub" in
         if [[ "$rc" -ne 0 ]]; then echo "✗ tests/feature.test.sh: the test already passes, so it does not check the new behavior"; echo "    evidence: 3 pass"; fi
         exit "$rc" ;;
     lock)
+        if [[ -f "$dir/lock-fails" ]]; then rm -f "$dir/lock-fails"; echo "✗ src: Unable to hash src"; exit 1; fi
         lock=$(arg --lock "$@"); mkdir -p "$(dirname "$lock")"
         echo '{"version":1,"commit":"0123456789abcdef0123456789abcdef01234567","criteria":[{"id":"AC-1","text":"works"}],"tests":[{"path":"tests/feature.test.sh","blob":"x","criteria":["AC-1"]}]}' > "$lock"
         echo "✓ locked" ;;
@@ -124,6 +126,37 @@ echo '{"acceptance":{"mode":"off"}}' > "$TEST_TEMP_DIR/config.json"
 assert_eq "pipeline config sets the mode" "off" "$(SW_ACCEPTANCE="" PIPELINE_CONFIG="$TEST_TEMP_DIR/config.json" acceptance_mode)"
 
 echo ""
+echo -e "${DIM}  generate: a failed lock is undone and retried${RESET}"
+reset_fakes
+touch "$FAKE/lock-fails"
+rc=0; acceptance_generate "bash run-tests.sh" || rc=$?
+assert_eq "the second attempt succeeds" "0" "$rc"
+assert_eq "only the locked attempt's commit is left" "2" "$(git -C "$REPO" rev-list --count HEAD)"
+assert_contains "the writer is told why the lock failed" "$(cat "$FAKE/last-prompt.txt")" "Unable to hash src"
+
+echo ""
+echo -e "${DIM}  generate: artifacts inside a repository that does not ignore .claude/${RESET}"
+reset_fakes
+saved_artifacts="$ARTIFACTS_DIR"
+ARTIFACTS_DIR="$REPO/.claude/pipeline-artifacts"
+mkdir -p "$ARTIFACTS_DIR"
+rc=0; acceptance_generate "bash run-tests.sh" || rc=$?
+assert_eq "saving the answer is not mistaken for an edit" "0" "$rc"
+assert_eq "one writer call" "1" "$(grep -c . "$FAKE/agent-calls.log")"
+rm -rf "$REPO/.claude"
+ARTIFACTS_DIR="$saved_artifacts"
+
+echo ""
+echo -e "${DIM}  generate: the writer's JSON output${RESET}"
+reset_fakes
+echo '{"type":"result","result":"GOOD","total_cost_usd":0.5,"usage":{"input_tokens":3,"output_tokens":4}}' > "$FAKE/answers"
+TOTAL_COST_USD=0
+rc=0; acceptance_generate "bash run-tests.sh" || rc=$?
+assert_eq "returns 0" "0" "$rc"
+assert_eq "the answer is the result text" "GOOD" "$(cat "$ARTIFACTS_DIR/acceptance-answer-1.md")"
+assert_eq "the cost is counted" "0.500000" "$TOTAL_COST_USD"
+
+echo ""
 echo -e "${DIM}  generate: red on the first try${RESET}"
 reset_fakes
 rc=0; acceptance_generate "bash run-tests.sh" || rc=$?
@@ -173,11 +206,25 @@ echo ""
 echo -e "${DIM}  generate: invalid answer, then good${RESET}"
 reset_fakes
 printf 'BAD_ANSWER\nGOOD\n' > "$FAKE/answers"
+warn() { echo "WARN: $*" >>"$FAKE/warn.log"; }
 rc=0; acceptance_generate "bash run-tests.sh" || rc=$?
+warn() { :; }
 assert_eq "recovers" "0" "$rc"
+assert_contains "materialize failure is logged" "$(cat "$FAKE/warn.log")" "materialize failed (attempt 1)"
 assert_contains "feedback names the problem" "$(cat "$FAKE/last-prompt.txt")" "tests: bad"
 assert_contains "writer told to reach the assertion when the code under test crashes" \
     "$(cat "$FAKE/last-prompt.txt")" 'out=$(cmd 2>&1) || rc=$?'
+
+echo ""
+echo -e "${DIM}  generate: missing Bun stops after 1 attempt instead of burning retries${RESET}"
+reset_fakes
+printf 'NO_BUN\nGOOD\nGOOD\n' > "$FAKE/answers"
+error() { echo "ERROR: $*" >>"$FAKE/err.log"; }
+rc=0; acceptance_generate "bash run-tests.sh" || rc=$?
+error() { :; }
+assert_eq "fails when Bun is missing" "1" "$rc"
+assert_eq "stops after a single writer attempt" "1" "$(grep -c call "$FAKE/agent-calls.log" || true)"
+assert_contains "error names missing Bun" "$(cat "$FAKE/err.log")" "cannot run without Bun"
 
 echo ""
 echo -e "${DIM}  generate: a writer that edits files is undone and rejected (handoff off)${RESET}"
@@ -276,6 +323,19 @@ rm -f "$FAKE/agent-calls.log"
 rc=0; acceptance_generate "bash run-tests.sh" >/dev/null 2>&1 || rc=$?
 assert_eq "resume returns 0" "0" "$rc"
 assert_file_not_exists "no new writer call on resume" "$FAKE/agent-calls.log"
+
+echo ""
+echo -e "${DIM}  acceptance-exec: a missing lock${RESET}"
+EXEC_ART="$REPO/.claude/pipeline-artifacts"
+exec_gate() {
+    SW_ACCEPTANCE=enforce ISSUE_NUMBER=42 SHIPWRIGHT_STATE_DIR="$TEST_TEMP_DIR/empty-state" \
+        bash "$REAL_SCRIPT_DIR/lib/acceptance-exec.sh" gate --root "$REPO" --result "$TEST_TEMP_DIR/result.json" >/dev/null
+    jq -r '.status' "$TEST_TEMP_DIR/result.json"
+}
+assert_eq "nothing was ever locked: nothing to run" "none" "$(exec_gate)"
+printf '{"commit":"%s"}\n' "$(git -C "$REPO" rev-parse HEAD)" > "$EXEC_ART/acceptance-lock.json"
+assert_eq "locked before, lock gone: fails closed" "failed" "$(exec_gate)"
+rm -rf "$REPO/.claude"
 
 echo ""
 echo -e "${DIM}  the gate puts tampered locked tests back in the checkout${RESET}"

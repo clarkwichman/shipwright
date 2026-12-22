@@ -63,6 +63,20 @@ echo "Error: not logged in to Claude API" > "$LOG_DIR/issue-101.log"
 result=$(classify_failure 101)
 assert_eq "Auth error classified" "auth_error" "$result"
 
+# A refused start (#8671, round 6): the run's log carries the refusal marker, so the class is tampering_refused, and a
+# later run's log without the marker is not affected.
+echo "Pipeline refused to start: evidence of a tampered checkout. [pipeline-refused:tampering]" > "$LOG_DIR/issue-113.log"
+assert_eq "a refused start is an escalation class, not a retry" "tampering_refused" "$(classify_failure 113)"
+echo "tests failed" > "$LOG_DIR/issue-114.log"
+# Same issue log, two runs (#8671, round 7): a refused earlier run must not classify the later run. The marker is scoped to
+# the last run's section, so the later run is classified by its own content.
+printf '\n\n===== Pipeline run 2026-10-01T00:00:00Z =====\nPipeline refused to start. [pipeline-refused:tampering]\n' > "$LOG_DIR/issue-115.log"
+printf '\n\n===== Pipeline run 2026-10-02T00:00:00Z =====\ntests failed\n' >> "$LOG_DIR/issue-115.log"
+assert_eq "an earlier refused run in the same log does not refuse a later run" "1" "$([[ "$(classify_failure 115)" != "tampering_refused" ]] && echo 1 || echo 0)"
+printf '\n\n===== Pipeline run 2026-10-03T00:00:00Z =====\nPipeline refused to start. [pipeline-refused:tampering]\n' >> "$LOG_DIR/issue-115.log"
+assert_eq "a refusal in the latest run of the same log is still refused" "tampering_refused" "$(classify_failure 115)"
+assert_eq "a later run of the same issue without the marker is not refused" "1" "$([[ "$(classify_failure 114)" != "tampering_refused" ]] && echo 1 || echo 0)"
+
 echo "unauthorized access 401 error" > "$LOG_DIR/issue-102.log"
 result=$(classify_failure 102)
 # Prose is not auth: auth is anchored to a structured line (#8696). A real 401 line is "401 unauthorized" or the gh line.
@@ -220,15 +234,22 @@ print_test_section "Auto-retry passes its retry number"
 (
     SPAWN_LOG="$TEST_TEMP_DIR/spawn.log"
     : > "$SPAWN_LOG"
+    locked_state_update() {
+        local tmp
+        tmp=$(mktemp)
+        jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+    }
     daemon_spawn_pipeline() { echo "issue=$1 title=$2 retry=${DAEMON_RETRY_ATTEMPT:-unset}" >> "$SPAWN_LOG"; }
-    sleep() { :; }
+    sleep() { echo "UNEXPECTED_SLEEP" >> "$SPAWN_LOG"; return 1; }
     MODEL="sonnet"
     PIPELINE_TEMPLATE="autonomous"
     echo '{"retry_counts":{"801":1}}' > "$STATE_FILE"
     echo "some unclassified failure" > "$LOG_DIR/issue-801.log"
     daemon_on_failure 801 1 "" >/dev/null 2>&1
+    now_epoch() { echo $(( $(date +%s) + 3600 )); }
+    daemon_process_pending_retries >/dev/null 2>&1
     cat "$SPAWN_LOG"
-    # Checked inside the subshell, where daemon_on_failure ran
+    # Checked inside the subshell, where daemon_process_pending_retries ran
     echo "after=${DAEMON_RETRY_ATTEMPT:-unset}"
 ) > "$TEST_TEMP_DIR/retry_spawn_result" 2>/dev/null || true
 assert_eq "second retry spawns with DAEMON_RETRY_ATTEMPT=2" \
@@ -262,13 +283,17 @@ run_refused_failure() {
             tmp=$(mktemp)
             jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
         }
-        sleep() { :; }
+        sleep() { echo "UNEXPECTED_SLEEP" >> "$REFUSE_LOG"; return 1; }
         MODEL="sonnet"
         PIPELINE_TEMPLATE="autonomous"
         _retry_spawned_for=""
-        jq -n --arg n "$issue" '{retry_counts: {($n): 1}}' > "$STATE_FILE"
+        local _seed_key
+        _seed_key=$(daemon_final_failed_key "$issue" "${REFUSE_REPO:-}")
+        jq -n --arg n "$_seed_key" '{retry_counts: {($n): 1}}' > "$STATE_FILE"
         echo "${RUN_LOG_TEXT:-some unclassified failure}" > "$LOG_DIR/issue-${issue}.log"
         daemon_on_failure "$issue" 1 "" "${REFUSE_REPO:-}" >/dev/null 2>&1
+        now_epoch() { echo $(( $(date +%s) + 3600 )); }
+        daemon_process_pending_retries >/dev/null 2>&1
         echo "spawned_for=${_retry_spawned_for:-none} template=${PIPELINE_TEMPLATE} model=${MODEL}" >> "$REFUSE_LOG"
     ) 2>/dev/null || true
 }
@@ -494,5 +519,54 @@ assert_eq "that line does not escalate (no retry is the costlier mistake)" "yes"
     "$(not_esc "$(SW_BUN=/nonexistent/bun classify_failure 904)")"
 assert_eq "a plain matched line keeps its cause" "✗ Fatal CLI error: Error: Invalid API key" \
     "$(fatal_line "Error: Invalid API key")"
+
+print_test_section "check_fatal_error returns 0 on fatal match so sw-loop aborts instead of retrying (#8714)"
+printf 'Error: Invalid API key · Please run /login\n' > "$TEST_TEMP_DIR/iter-auth.log"
+fatal_rc=99
+( error() { :; }; check_fatal_error "$TEST_TEMP_DIR/iter-auth.log" 1 ) && fatal_rc=0 || fatal_rc=$?
+assert_eq "fatal auth pattern returns 0 (detected)" "0" "$fatal_rc"
+printf 'Not logged in · Please run /login\n' > "$TEST_TEMP_DIR/iter-login.log"
+fatal_rc=99
+( error() { :; }; check_fatal_error "$TEST_TEMP_DIR/iter-login.log" 1 ) && fatal_rc=0 || fatal_rc=$?
+assert_eq "Not logged in pattern returns 0 (detected)" "0" "$fatal_rc"
+printf 'line 1\nline 2\nline 3\nall good\n' > "$TEST_TEMP_DIR/iter-clean.log"
+fatal_rc=99
+( error() { :; }; check_fatal_error "$TEST_TEMP_DIR/iter-clean.log" 0 ) && fatal_rc=0 || fatal_rc=$?
+assert_eq "clean log returns 1 (no fatal error)" "1" "$fatal_rc"
+
+print_test_section "TS classification is persisted once per failure record (#8815)"
+printf 'Invalid API key · Please run /login\n' > "$LOG_DIR/issue-905.log"
+first_cls="$(classify_failure 905)"
+assert_eq "first classification uses TS and returns auth_error" "auth_error" "$first_cls"
+assert_eq "failure record written to DAEMON_DIR/failure-records" "yes" "$([[ -f "$DAEMON_DIR/failure-records/issue-905.json" ]] && echo yes || echo no)"
+cached_cls="$(SW_BUN=/nonexistent/bun classify_failure 905)"
+assert_eq "second call reuses cached failure record without re-spawning bun" "auth_error" "$cached_cls"
+
+print_test_section "Org mode keeps retry_counts separate per owner/repo:N (#8626)"
+(
+    ORG_MODE=true
+    NO_GITHUB=true
+    RETRY_ESCALATION=true
+    MAX_RETRIES=2
+    STATE_FILE="$TEST_TEMP_DIR/org-retry-state.json"
+    echo '{"retry_counts":{},"queued_retries":{}}' > "$STATE_FILE"
+    printf 'transient error\n' > "$LOG_DIR/issue-42.log"
+    daemon_log() { :; }
+    emit_event() { :; }
+    locked_state_update() {
+        local tmp
+        tmp=$(mktemp)
+        jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+    }
+    daemon_on_failure 42 1 "" "acme/repo-a" >/dev/null 2>&1 || true
+    daemon_on_failure 42 1 "" "acme/repo-a" >/dev/null 2>&1 || true
+    daemon_on_failure 42 1 "" "acme/repo-b" >/dev/null 2>&1 || true
+)
+assert_eq "repo-a issue 42 has retry_count=2" "2" \
+    "$(jq -r '.retry_counts["acme/repo-a:42"] // 0' "$TEST_TEMP_DIR/org-retry-state.json")"
+assert_eq "repo-b issue 42 has separate retry_count=1" "1" \
+    "$(jq -r '.retry_counts["acme/repo-b:42"] // 0' "$TEST_TEMP_DIR/org-retry-state.json")"
+assert_eq "bare issue key 42 is not polluted in org mode" "0" \
+    "$(jq -r '.retry_counts["42"] // 0' "$TEST_TEMP_DIR/org-retry-state.json")"
 
 print_test_results

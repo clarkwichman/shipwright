@@ -21,6 +21,9 @@
 
 [[ -n "${_SW_TEST_ISOLATE_LOADED:-}" ]] && return 0
 _SW_TEST_ISOLATE_LOADED=1
+export SW_F10_REPO_ROOT="${SW_F10_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+export SW_F10_GH_WRITE_LIB="${SW_F10_GH_WRITE_LIB:-${SW_F10_REPO_ROOT}/scripts/lib/gh-write.sh}"
+if [[ -z "${SW_F10_BUN:-}" ]]; then SW_F10_BUN="$(command -v bun 2>/dev/null || true)"; export SW_F10_BUN; fi
 
 # Teardown never uses command substitution: every snapshot goes to a file under the run root, so no
 # subshell of the owner can end up in the kill list (#8653 review).
@@ -136,8 +139,12 @@ _sw_test_collect_done_dirs() {
                 continue
             fi
         fi
+        # Keep the directory if a surviving private tmux server still holds its socket (#8655).
+        if command -v tmux >/dev/null 2>&1 && TMUX_TMPDIR="$d" tmux ls >/dev/null 2>&1; then
+            continue
+        fi
         rm -rf "$d"
-    done < <(find "$base" -maxdepth 1 -mindepth 1 -name 'sw-test-tmux.*' -type d -mtime +1 2>/dev/null)
+    done < <(find "$base" -maxdepth 1 -mindepth 1 -name 'sw-test-tmux.*' -type d -mmin +1440 2>/dev/null)
     return 0
 }
 
@@ -176,7 +183,7 @@ sw_test_isolate() {
     : > "$_SW_TEST_LOCK"
     # bash 3.2 does not replace an inherited fd 190 on `exec 190>>`, so close it first: a nested suite
     # gets its own lock, not its parent's.
-    exec 190>&- 2>/dev/null || true
+    { exec 190>&-; } 2>/dev/null || true  # braces: a bare exec 2>/dev/null hid the suite's stderr
     exec 190>>"$_SW_TEST_LOCK"
     export TMUX_TMPDIR="$_SW_TEST_TMUX_DIR"
     unset TMUX TMUX_PANE
@@ -190,10 +197,9 @@ sw_test_isolate() {
             else
                 mkdir -p "$_SW_TEST_ROOT/home"
                 export HOME="$_SW_TEST_ROOT/home"
-                # Keep git commits working: copy the developer's identity, never write to the original.
-                if [[ -f "$_SW_TEST_REAL_HOME/.gitconfig" ]]; then
-                    cp "$_SW_TEST_REAL_HOME/.gitconfig" "$HOME/.gitconfig"
-                fi
+                # Never copy the host's ~/.gitconfig: credentialed insteadOf/helper rules cause
+                # _sw_refuse_creds_in_config to abort tests. Isolate global git config instead.
+                export GIT_CONFIG_GLOBAL=/dev/null
             fi
             ;;
     esac

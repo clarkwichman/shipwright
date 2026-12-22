@@ -342,17 +342,14 @@ stage_plan() {
         "$context_script" gather --goal "$GOAL" --stage plan 2>/dev/null || true
     fi
 
-    # Architecture context: the repository world model's brief when it is on (ADR-0016), else the older
-    # grep-based structure dump. SHIPWRIGHT_REPO_MODEL=off is the control arm of the paired comparison.
+    # Architecture context: the repository world model's brief when it is on (ADR-0016).
+    # SHIPWRIGHT_REPO_MODEL=off is the control arm of the paired comparison.
     local arch_context=""
     if type repo_model_enabled >/dev/null 2>&1 && repo_model_enabled; then
         local _rm_tools=""
         repo_model_tools_available && _rm_tools="--with-tools"
         arch_context="$(repo_model_brief_section "${GOAL}
 ${ISSUE_BODY:-}" "$_rm_tools")"
-    fi
-    if [[ -z "$arch_context" ]] && type gather_architecture_context &>/dev/null; then
-        arch_context=$(gather_architecture_context "${PROJECT_ROOT:-.}" 2>/dev/null || true)
     fi
 
     # Build rich prompt with all available context
@@ -609,6 +606,7 @@ ${_skill_prompts}
         plan_model="$CLAUDE_MODEL"
     fi
 
+    rm -f "$plan_file"
     local _token_log="${ARTIFACTS_DIR}/.claude-tokens-plan.log"
     local _plan_flags
     _plan_flags="$(_pipeline_claude_flags "plan" "$plan_model")" || return 1
@@ -630,6 +628,7 @@ ${_skill_prompts}
     done
 
     if [[ ! -s "$plan_file" ]]; then
+        rm -f "$plan_file"
         error "Plan generation failed — empty output"
         return 1
     fi
@@ -639,6 +638,7 @@ ${_skill_prompts}
     _plan_fatal="${_plan_fatal}|rate_limit_error|overloaded_error|Could not resolve host|ANTHROPIC_API_KEY"
     if grep -qiE "$_plan_fatal" "$plan_file" 2>/dev/null; then
         error "Plan stage produced API/CLI error instead of a plan: $(head -1 "$plan_file" | cut -c1-100)"
+        rm -f "$plan_file"
         return 1
     fi
 
@@ -646,6 +646,7 @@ ${_skill_prompts}
     line_count=$(wc -l < "$plan_file" | xargs)
     if [[ "$line_count" -lt 3 ]]; then
         error "Plan too short (${line_count} lines) — likely an error, not a real plan"
+        rm -f "$plan_file"
         return 1
     fi
     info "Plan saved: ${DIM}$plan_file${RESET} (${line_count} lines)"
@@ -945,12 +946,7 @@ stage_design() {
 
     info "Generating Architecture Decision Record..."
 
-    # Gather rich architecture context (call-graph, dependencies)
     local arch_struct_context=""
-    if type gather_architecture_context &>/dev/null; then
-        arch_struct_context=$(gather_architecture_context "${PROJECT_ROOT:-.}" 2>/dev/null || true)
-    fi
-    arch_struct_context=$(prune_context_section "architecture" "$arch_struct_context" 5000)
 
     # Memory integration — inject context if memory system available
     local memory_context=""

@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   type ArmOutcome,
@@ -11,8 +11,8 @@ import {
   UNLOGGED,
 } from "../../contexts/quality";
 import type { ProcessResult, ProcessRunner } from "../../shared/kernel/ports";
-import { agentEnv } from "./agent-env";
-import { parseClaudeStream } from "./claude-stream";
+import { startArmSandbox } from "./agent-env";
+import { type ClaudeRun, parseClaudeStream } from "./claude-stream";
 import { startCommandLog } from "./command-log";
 
 export interface ArmRunnerConfig {
@@ -38,6 +38,12 @@ const unlogged = (active: boolean) => (active ? [] : [UNLOGGED]);
 
 const tail = (r: ProcessResult) => (r.stderr.trim() || r.stdout.trim()).slice(-300);
 
+function statusFor(r: ProcessResult, parsed: ClaudeRun) {
+  if (r.timedOut) return "timeout";
+  if (parsed.isError || r.exitCode !== 0) return "error";
+  return "ok";
+}
+
 /**
  * Runs each arm kind with the same model, permission policy and time limit, and never with a
  * GitHub token. Shipwright's spend is read from its cost ledger for the run's time window, so
@@ -53,18 +59,24 @@ export class ProcessArmRunner implements ArmRunner {
   async run(arm: BenchArm, task: BenchTask, dir: string): Promise<ArmOutcome> {
     const start = this.cfg.now();
     const own: Env = arm.kind === "shipwright" ? { PIPELINE_ATTEMPTS: String(arm.attempts) } : {};
-    const env = agentEnv(this.cfg.env, { ...own, ...arm.env });
-    const log = await startCommandLog(env.PATH ?? "");
+    const sandbox = await startArmSandbox(this.cfg.env, { ...own, ...arm.env });
+    const log = await startCommandLog(sandbox.env.PATH ?? "");
     try {
-      const out = await this.dispatch(arm, task, dir, start, { ...env, PATH: log.path });
-      const commands = [...(out.commands ?? []), ...(await log.read()), ...unlogged(log.active)];
+      const out = await this.dispatch(arm, task, dir, start, { ...sandbox.env, PATH: log.path });
+      const commands = [
+        ...(out.commands ?? []),
+        ...(await log.read()),
+        ...sandbox.blockedRequests(),
+        ...unlogged(log.active),
+      ];
       return { ...out, commands, durationMs: this.cfg.now() - start };
     } catch (e) {
       const note = e instanceof Error ? e.message : String(e);
-      const commands = await log.read();
+      const commands = [...(await log.read()), ...sandbox.blockedRequests()];
       return { status: "error", costUsd: null, durationMs: this.cfg.now() - start, note, commands };
     } finally {
       await log.remove();
+      await sandbox.cleanup();
     }
   }
 
@@ -88,7 +100,7 @@ export class ProcessArmRunner implements ArmRunner {
     const timeoutMs = arm.timeoutMin * 60_000;
     const r = await this.runner.run({ argv, cwd: dir, stdin, env, timeoutMs });
     const parsed = parseClaudeStream(r.stdout);
-    const status = r.timedOut ? "timeout" : parsed.isError || r.exitCode !== 0 ? "error" : "ok";
+    const status = statusFor(r, parsed);
     const note = status === "ok" ? "" : tail(r);
     return {
       status,
@@ -128,9 +140,13 @@ export class ProcessArmRunner implements ArmRunner {
     const problemFile = join(dirname(dir), `${task.id}.${arm.id}.problem.md`);
     await mkdir(dirname(problemFile), { recursive: true });
     await writeFile(problemFile, benchPrompt(task.problem), "utf8");
-    const argv = expandArgv(arm.argv ?? [], { workdir: dir, problemFile, model: arm.model });
-    const r = await this.runner.run({ argv, cwd: dir, env, timeoutMs: arm.timeoutMin * 60_000 });
-    const status = statusOf(r);
-    return { status, costUsd: null, note: status === "ok" ? "" : tail(r) };
+    try {
+      const argv = expandArgv(arm.argv ?? [], { workdir: dir, problemFile, model: arm.model });
+      const r = await this.runner.run({ argv, cwd: dir, env, timeoutMs: arm.timeoutMin * 60_000 });
+      const status = statusOf(r);
+      return { status, costUsd: null, note: status === "ok" ? "" : tail(r) };
+    } finally {
+      await rm(problemFile, { force: true }).catch(() => {});
+    }
   }
 }

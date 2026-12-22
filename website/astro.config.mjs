@@ -37,10 +37,9 @@ export default defineConfig({
       plugins: [starlightLinksValidator()],
       title: "Shipwright",
       description:
-        "Orchestrate AI coding teams with autonomous agents, delivery pipelines, and DORA metrics.",
+        "An open source control plane for autonomous agents. Claude Code agents do the work, and Shipwright checks it before it gets out.",
       logo: {
-        light: "./src/assets/logo-light.svg",
-        dark: "./src/assets/logo-dark.svg",
+        src: "./src/assets/mark.svg",
         replacesTitle: false,
       },
       social: [
@@ -53,7 +52,7 @@ export default defineConfig({
           label: "Getting Started",
           items: [
             { label: "Quick Start", link: "/quick-start/" },
-            { label: "Upgrading to 4.0", link: "/upgrading/" },
+            { label: "Upgrading", link: "/upgrading/" },
             { label: "Compare", link: "/compare/" },
           ],
         },
@@ -81,6 +80,25 @@ export default defineConfig({
             { label: "How a Change Earns Its PR", link: "/guides/verification/" },
             { label: "Lessons and Governance", link: "/guides/governance/" },
             { label: "Trust Boundary", link: "/guides/trust-boundary/" },
+          ],
+        },
+        {
+          label: "v18.0 Deep-Frontier & Universal Control Plane",
+          items: [
+            { label: "v18.0 k-Induction, ZK Circuits, Enclave & Autopilot", link: "/guides/v18-inductive-zk-enclave-autopilot/" },
+            { label: "v17.0 Distributed BMC, ZK, Runtime & Mesh", link: "/guides/v17-distributed-zk-runtime-mesh/" },
+            { label: "v16.0 Universal Control Plane (6 Packs)", link: "/guides/v16-universal-control-plane/" },
+            { label: "v14 & v15 Machine-Verified TCB", link: "/guides/v14-v15-machine-verified-tcb/" },
+            { label: "v9.0 Post-Late-2026-Frontier", link: "/guides/v9-post-frontier/" },
+            { label: "v8.0 Beyond-Frontier & Hybrid PQ", link: "/guides/v8-beyond-frontier/" },
+            { label: "v7.0 Zero-Human-Review & PCC Kernel", link: "/guides/v7-zero-human-review/" },
+            { label: "Formal Verification & 10-CVE Z3", link: "/guides/formal-verification/" },
+            { label: "v6.0 Safeguards, Twins & BOED", link: "/guides/v6-safeguards/" },
+            { label: "Trust & Attestations", link: "/guides/trust-and-attestations/" },
+            { label: "Verification Frontier (DST)", link: "/guides/verification-frontier/" },
+            { label: "Exploit-Gated Redteam", link: "/guides/adversarial-redteam/" },
+            { label: "Self-Evolving Factory & SAGE", link: "/guides/self-evolving-factory/" },
+            { label: "A2A v1.0, MCP & Model ROI", link: "/guides/a2a-protocol/" },
           ],
         },
         {

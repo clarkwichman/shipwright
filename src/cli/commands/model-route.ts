@@ -1,0 +1,164 @@
+/** Thin CLI command for `shipwright model-route`. */
+import {
+  type CascadeVerifierKind,
+  type ComplexityTier,
+  decideCascadeStep,
+  FRONTIER_MODEL_CATALOG,
+  type ModelProvider,
+  type PipelineStage,
+  planCertifiedCascade,
+  runAlgoEvolveCommand,
+  selectCrossFamilyReviewer,
+  selectModelForStage,
+} from "../../contexts/intelligence";
+import type { Command, CommandContext } from "../command";
+
+const STAGES = new Set<PipelineStage>(["triage", "plan", "build", "test", "review", "redteam"]);
+const TIERS = new Set<ComplexityTier>(["S", "M", "L", "XL"]);
+const PROVIDERS = new Set<ModelProvider>(["anthropic", "openai", "google", "local"]);
+
+function flagVal(args: readonly string[], name: string): string | undefined {
+  const idx = args.indexOf(name);
+  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+}
+
+function numFlag(args: readonly string[], name: string, fallback: number): number {
+  const raw = flagVal(args, name);
+  const parsed = raw !== undefined ? Number(raw) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function parseProviders(raw: string | undefined): ModelProvider[] {
+  if (!raw) return ["anthropic", "openai", "google"];
+  return raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase() as ModelProvider)
+    .filter((p) => PROVIDERS.has(p));
+}
+
+function renderCatalog(ctx: CommandContext, json: boolean): number {
+  if (json) {
+    ctx.io.out(`${JSON.stringify({ models: FRONTIER_MODEL_CATALOG }, null, 2)}\n`);
+    return 0;
+  }
+  for (const m of FRONTIER_MODEL_CATALOG) {
+    ctx.io.out(
+      `${m.provider.padEnd(10)} ${m.id.padEnd(26)} ${m.tier.padEnd(9)} $${m.inputUsdPerM}/$${m.outputUsdPerM} per 1M\n`,
+    );
+  }
+  return 0;
+}
+
+function renderCascadeOutput(
+  ctx: CommandContext,
+  plan: ReturnType<typeof planCertifiedCascade>,
+  decision: ReturnType<typeof decideCascadeStep> | undefined,
+  json: boolean,
+): void {
+  if (json) {
+    ctx.io.out(`${JSON.stringify(decision ? { plan, decision } : { plan }, null, 2)}\n`);
+    return;
+  }
+  ctx.io.out(
+    `CertifiedCascade (${plan.stage}/${plan.tier}): ${plan.fastCandidate.id} -> ${plan.frontierFallback.id}\n`,
+  );
+  ctx.io.out(
+    `  Clopper-Pearson UCB: ${(plan.conformalUcb * 100).toFixed(2)}% (alpha=${(plan.alpha * 100).toFixed(1)}%, certified=${plan.certifiedRiskBounded})\n`,
+  );
+  ctx.io.out(
+    `  Economics: ${plan.economics.costSavingsFactor}x cost cut, ${plan.economics.latencySpeedupFactor}x latency speedup\n`,
+  );
+  if (decision) ctx.io.out(`  Decision: ${decision.action} -> ${decision.selectedModel}\n`);
+}
+
+function runCascadeSubcommand(
+  args: readonly string[],
+  ctx: CommandContext,
+  stage: PipelineStage,
+  tier: ComplexityTier,
+  providers: readonly ModelProvider[],
+): number {
+  const calFailures = numFlag(args, "--cal-failures", 0);
+  const calSamples = numFlag(args, "--cal-samples", 300);
+  const alpha = numFlag(args, "--alpha", 0.05);
+  const delta = numFlag(args, "--delta", 0.01);
+  const escalationRate = numFlag(args, "--escalation-rate", 0.2233);
+  const plan = planCertifiedCascade(stage, tier, providers, {
+    calFailures,
+    calSamples,
+    alpha,
+    delta,
+    escalationRate,
+  });
+  const verifierRaw = flagVal(args, "--verifier-passed");
+  const verifierKind = (flagVal(args, "--verifier") ?? "z3") as CascadeVerifierKind;
+  const decision =
+    verifierRaw !== undefined
+      ? decideCascadeStep({
+          stage,
+          tier,
+          fastModel: plan.fastCandidate.id,
+          frontierModel: plan.frontierFallback.id,
+          verifierPassed: verifierRaw === "true" || verifierRaw === "1",
+          verifierKind,
+          calFailures,
+          calSamples,
+          alpha,
+          delta,
+        })
+      : undefined;
+  renderCascadeOutput(ctx, plan, decision, args.includes("--json"));
+  return 0;
+}
+
+export const modelRouteCommand: Command = {
+  name: "model-route",
+  aliases: [],
+  summary:
+    "ROI-driven multi-model stage router, CertifiedCascade planner, AlphaEvolve (v9.0), and cross-family reviewer",
+  usage:
+    "shipwright model-route [plan|catalog|cascade|evolve] [--stage <stage>] [--tier S|M|L|XL] [--providers anthropic,openai,google,local] [--json]",
+  moreFlags: [
+    "--cal-failures <n>",
+    "--cal-samples <n>",
+    "--alpha <n>",
+    "--delta <n>",
+    "--escalation-rate <n>",
+    "--verifier-passed <bool>",
+    "--verifier <kind>",
+    "--author-provider <name>",
+    "--demo",
+    "--file <path>",
+  ],
+  subcommands: ["plan", "catalog", "cascade", "evolve"],
+  async run(args, ctx) {
+    const json = args.includes("--json");
+    const sub = args.find((a) => !a.startsWith("-")) ?? "plan";
+    if (sub === "catalog") return renderCatalog(ctx, json);
+    if (sub === "evolve") return runAlgoEvolveCommand(args.slice(1), ctx.workspace(), ctx.io);
+    const stage = (flagVal(args, "--stage") ?? "build") as PipelineStage;
+    const tier = (flagVal(args, "--tier") ?? "M").toUpperCase() as ComplexityTier;
+    const providers = parseProviders(flagVal(args, "--providers"));
+    if (!STAGES.has(stage) || !TIERS.has(tier)) {
+      ctx.io.err(`Invalid --stage (${stage}) or --tier (${tier})\n`);
+      return 2;
+    }
+    if (sub === "cascade") return runCascadeSubcommand(args, ctx, stage, tier, providers);
+    const decision = selectModelForStage(stage, tier, providers);
+    const author = (flagVal(args, "--author-provider") ?? decision.provider) as ModelProvider;
+    const review = selectCrossFamilyReviewer(
+      PROVIDERS.has(author) ? author : decision.provider,
+      providers,
+    );
+    const payload = { decision, crossFamilyReview: review, availableProviders: providers };
+    if (json) ctx.io.out(`${JSON.stringify(payload, null, 2)}\n`);
+    else {
+      ctx.io.out(`Stage: ${decision.stage} (${tier}) -> ${decision.provider}/${decision.model}\n`);
+      ctx.io.out(`Reason: ${decision.reason}\n`);
+      ctx.io.out(
+        `Cross-family reviewer: ${review.reviewerProvider}/${review.reviewerModel} (independent=${review.independentFamily})\n`,
+      );
+    }
+    return 0;
+  },
+};

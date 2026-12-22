@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { store } from "../core/state";
 import type { FleetState, TeamData } from "../types/api";
 
@@ -123,7 +123,7 @@ function cleanupTeamDOM(): void {
     "btn-db-heartbeats",
     "btn-db-costs",
   ];
-  ids.forEach((id) => document.getElementById(id)?.remove());
+  ids.forEach((id) => { document.getElementById(id)?.remove(); });
 }
 
 function emptyFleetState(): FleetState {
@@ -144,7 +144,7 @@ function emptyFleetState(): FleetState {
     agents: [],
     machines: [],
     cost: { today_spent: 0, daily_budget: 0, pct_used: 0 },
-    dora: {} as any,
+    dora: {} as FleetState["dora"],
   };
 }
 
@@ -180,10 +180,10 @@ describe("TeamView", () => {
     teamView.render(data);
     const grid = document.getElementById("team-grid");
     expect(grid).toBeTruthy();
-    expect(grid!.innerHTML).toContain("alice");
-    expect(grid!.innerHTML).toContain("macbook-pro");
-    expect(grid!.innerHTML).toContain("#42");
-    expect(grid!.innerHTML).toContain("presence-dot");
+    expect(grid?.innerHTML).toContain("alice");
+    expect(grid?.innerHTML).toContain("macbook-pro");
+    expect(grid?.innerHTML).toContain("#42");
+    expect(grid?.innerHTML).toContain("presence-dot");
   });
 
   it("handles empty team", async () => {
@@ -198,7 +198,7 @@ describe("TeamView", () => {
     teamView.render(data);
     const grid = document.getElementById("team-grid");
     expect(grid).toBeTruthy();
-    expect(grid!.innerHTML).toContain("No developers connected");
+    expect(grid?.innerHTML).toContain("No developers connected");
   });
 
   it("shows activity indicators when team has active jobs", async () => {
@@ -221,9 +221,9 @@ describe("TeamView", () => {
     data.team = teamData;
     teamView.render(data);
     const grid = document.getElementById("team-grid");
-    expect(grid!.innerHTML).toContain("team-card-pipeline-item");
-    expect(grid!.innerHTML).toContain("#10");
-    expect(grid!.innerHTML).toContain("#20");
+    expect(grid?.innerHTML).toContain("team-card-pipeline-item");
+    expect(grid?.innerHTML).toContain("#10");
+    expect(grid?.innerHTML).toContain("#20");
   });
 
   it("uses teamCache when data.team is absent", async () => {
@@ -247,7 +247,7 @@ describe("TeamView", () => {
     data.team = undefined;
     teamView.render(data);
     const grid = document.getElementById("team-grid");
-    expect(grid!.innerHTML).toContain("cached");
+    expect(grid?.innerHTML).toContain("cached");
   });
 
   it("init and destroy do not throw", async () => {

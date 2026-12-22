@@ -2,12 +2,11 @@
 
 # Agents run without GitHub credentials (#8614): claude is launched through agent-exec.sh.
 SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-exec.sh"
-# Source from pipeline-stages.sh. Requires all pipeline globals and dependencies.
-# Test commands run without credentials (#8608).
 # shellcheck source=lib/test-gate-env.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-gate-env.sh"
-# Patch handoff (#8706): the build agent works in a disposable clone and only a judged patch comes
-# back. On by default; SW_PATCH_HANDOFF=false turns it off (the old shared-checkout build).
+# shellcheck source=lib/pipeline-test-judge.sh
+source "$(dirname "${BASH_SOURCE[0]}")/pipeline-test-judge.sh"
+# Patch handoff (#8706): build agent works in a disposable clone; SW_PATCH_HANDOFF=false turns it off.
 # shellcheck source=lib/patch-handoff.sh
 source "$(dirname "${BASH_SOURCE[0]}")/patch-handoff.sh"
 # shellcheck source=lib/test-sandbox.sh
@@ -143,7 +142,7 @@ _build_tournament_clone() {
         rm -rf -- "$tmp"
         return 1
     fi
-    if [[ -s "${ARTIFACTS_DIR}/pre-build.patch" ]]; then
+    if ! _handoff_in "$dir" diff --cached --quiet 2>/dev/null; then
         warn "Patch handoff: moved uncommitted edits from earlier stages into the tournament clone (they are judged with the winner)" >&2
         if ! GIT_AUTHOR_NAME=shipwright-pipeline GIT_AUTHOR_EMAIL=pipeline@shipwright.local \
             GIT_COMMITTER_NAME=shipwright-pipeline GIT_COMMITTER_EMAIL=pipeline@shipwright.local \
@@ -232,8 +231,14 @@ _stage_test_show_failures() {
 # exited with status N") and its last stderr lines. Agent output never reaches this log (the loop keeps
 # it in its own logs), but the lines are still shown as data, never run.
 _build_loop_failure_lines() {
-    local log="$1" line
+    local log="$1" line clean esc
     [[ -s "$log" ]] || return 0
+    esc="$(printf '\033')"
+    # Surface fatal CLI lines at column 0 without "  loop: " so the classifier sees the structured prefix (#8714).
+    while IFS= read -r line; do
+        clean=$(printf '%s' "$line" | LC_ALL=C sed -E "s/${esc}\[[0-9;?]*[A-Za-z]//g; s/^[[:space:]]*(✗|✘|×)[[:space:]]*//")
+        [[ -n "$clean" ]] && error "${clean:0:300}"
+    done < <(LC_ALL=C sed -E "s/${esc}\[[0-9;?]*[A-Za-z]//g" "$log" 2>/dev/null         | grep -E '(Fatal CLI error:|CLI exited [0-9]+ with minimal output:)' | tail -3 | awk '!seen[$0]++')
     while IFS= read -r line; do
         error "  loop: ${line:0:300}"
     done < <({ grep -E '^ERROR: ' "$log" | tail -5; tail -n 5 "$log"; } 2>/dev/null | awk '!seen[$0]++')
@@ -272,20 +277,32 @@ _build_run_loop() {
     return "$rc"
 }
 
+# _build_cleanup_handoff DIR — removes the disposable handoff clone's parent temp dir.
+_build_cleanup_handoff() {
+    local dir="${1:-}"
+    [[ -n "$dir" ]] || return 0
+    local parent="${dir%/repo}"
+    [[ -n "$parent" && "$parent" != "/" && -d "$parent" ]] && rm -rf -- "$parent"
+}
+
 # _build_handoff_return AGENT_DIR BASE — export the agent's work as a patch, judge it, and commit
-# it to the trusted checkout. Any refusal fails the build (fail closed).
+# it to the trusted checkout. Any refusal fails the build (fail closed). Always removes the clone.
 _build_handoff_return() {
     local dir="$1" base="$2"
     local patch="${ARTIFACTS_DIR}/agent.patch"
     mkdir -p "$ARTIFACTS_DIR" "${ARTIFACTS_DIR}/agent-loop-logs"
     # Loop logs come back as data for humans and token accounting, never into the repo.
     cp -R "${dir}/.claude/loop-logs/." "${ARTIFACTS_DIR}/agent-loop-logs/" 2>/dev/null || true
-    handoff_export "$dir" "$base" "$PROJECT_ROOT" "$patch" || { error "Patch handoff: export failed"; return 1; }
+    if ! handoff_export "$dir" "$base" "$PROJECT_ROOT" "$patch"; then
+        error "Patch handoff: export failed"
+        _build_cleanup_handoff "$dir"
+        return 1
+    fi
     if [[ ! -s "$patch" ]]; then
         # Nothing changed (for example a self-heal pass that needed no edit): nothing to apply.
         warn "Patch handoff: the build produced no changes"
         emit_event "build.patch_empty" "issue=${ISSUE_NUMBER:-0}" "base=$base"
-        rm -rf "$(dirname "$dir")"
+        _build_cleanup_handoff "$dir"
         return 0
     fi
     local why
@@ -293,16 +310,19 @@ _build_handoff_return() {
         printf '%s\n' "$why" > "${ARTIFACTS_DIR}/agent.patch.refused"
         error "Patch handoff: patch refused: $(printf '%s' "$why" | tr '\n' ';')"
         emit_event "build.patch_refused" "issue=${ISSUE_NUMBER:-0}" "base=$base"
+        _build_cleanup_handoff "$dir"
         return 1
     fi
     local sha
-    sha=$(handoff_apply "$PROJECT_ROOT" "$base" "$patch" "build: ${GOAL:-issue ${ISSUE_NUMBER:-}}") || {
+    if ! sha=$(handoff_apply "$PROJECT_ROOT" "$base" "$patch" "build: ${GOAL:-issue ${ISSUE_NUMBER:-}}"); then
         error "Patch handoff: apply failed"
+        _build_cleanup_handoff "$dir"
         return 1
-    }
+    fi
     emit_event "build.patch_applied" "issue=${ISSUE_NUMBER:-0}" "base=$base" "head=$sha"
+    rm -f "${ARTIFACTS_DIR}/pre-build.patch" "${ARTIFACTS_DIR}/pre-build.patch.base"
     success "Patch handoff: applied the agent's patch as ${sha:0:12}"
-    rm -rf "$(dirname "$dir")"
+    _build_cleanup_handoff "$dir"
 }
 
 stage_build() {
@@ -548,23 +568,6 @@ ${_skill_prompts}
         build_model="$CLAUDE_MODEL"
     fi
 
-    # Recruit-powered model selection (when no explicit override)
-    # W2-07: recruit's model override is off unless SW_LEGACY_MODEL_ROUTING=true.
-    if [[ "${SW_LEGACY_MODEL_ROUTING:-false}" == "true" ]] && [[ -z "$MODEL" ]] && [[ -x "$SCRIPT_DIR/sw-recruit.sh" ]]; then
-        local _recruit_goal="${GOAL:-}"
-        if [[ -n "$_recruit_goal" ]]; then
-            local _recruit_match
-            _recruit_match=$(bash "$SCRIPT_DIR/sw-recruit.sh" match --json "$_recruit_goal" 2>/dev/null) || true
-            if [[ -n "$_recruit_match" ]]; then
-                local _recruit_model
-                _recruit_model=$(echo "$_recruit_match" | jq -r '.model // ""' 2>/dev/null) || true
-                if [[ -n "$_recruit_model" && "$_recruit_model" != "null" && "$_recruit_model" != "" ]]; then
-                    info "Recruit recommends model: ${CYAN}${_recruit_model}${RESET} for this task"
-                    build_model="$_recruit_model"
-                fi
-            fi
-        fi
-    fi
 
     [[ -n "$test_cmd" && "$test_cmd" != "null" ]] && loop_args+=(--test-cmd "$test_cmd")
     for _extra_tc in "${additional_cmds[@]+"${additional_cmds[@]}"}"; do
@@ -640,12 +643,14 @@ ${_skill_prompts}
         local _progress_file="${PWD}/.claude/loop-logs/progress.md"
         if [[ "${SW_PATCH_HANDOFF:-true}" != "false" ]]; then
             _handoff_base=$(git -C "$PROJECT_ROOT" rev-parse HEAD) || { error "Patch handoff: no base commit"; return 1; }
-            _handoff_dir="$(mktemp -d "${TMPDIR:-/tmp}/sw-agent.XXXXXX")/repo"
+            local _handoff_tmp
+            _handoff_tmp=$(mktemp -d "${TMPDIR:-/tmp}/sw-agent.XXXXXX") || { error "Patch handoff: could not create temp dir"; return 1; }
+            _handoff_dir="${_handoff_tmp}/repo"
             handoff_prepare "$PROJECT_ROOT" "$_handoff_base" "$_handoff_dir" \
-                || { error "Patch handoff: could not prepare the agent clone"; return 1; }
+                || { _build_cleanup_handoff "$_handoff_dir"; error "Patch handoff: could not prepare the agent clone"; return 1; }
             mkdir -p "$ARTIFACTS_DIR"
             handoff_carry_over "$PROJECT_ROOT" "$_handoff_base" "$_handoff_dir" "${ARTIFACTS_DIR}/pre-build.patch" \
-                || { error "Patch handoff: could not move earlier stages' edits into the agent clone"; return 1; }
+                || { _build_cleanup_handoff "$_handoff_dir"; error "Patch handoff: could not move earlier stages' edits into the agent clone"; return 1; }
             [[ -s "${ARTIFACTS_DIR}/pre-build.patch" ]] \
                 && warn "Patch handoff: moved uncommitted edits from earlier stages into the agent clone (they are judged with the build)"
             loop_args+=(--repo "$_handoff_dir")
@@ -685,6 +690,7 @@ ${_skill_prompts}
 
             # The loop's stderr goes to the token log, so the line that killed it is only there.
             _build_loop_failure_lines "$_token_log"
+            _build_cleanup_handoff "$_handoff_dir"
             error "Build loop failed (exit ${_loop_exit})"
             return 1
         }
@@ -811,8 +817,8 @@ _stage_test_suite() {
 
     info "Running tests: ${DIM}$test_cmd${RESET}"
     local test_exit=0
-    (cd "$run_dir" && sw_test_gate_run "$test_cmd") > "$test_log" 2>&1 || test_exit=$?
-
+    _pipeline_run_test_group "$run_dir" "$test_log" "$test_cmd" || test_exit=$?
+    if [[ "$test_exit" -ne 0 ]] && _pipeline_test_judge "$test_cmd" "$test_exit" "$test_log"; then test_exit=0; fi
     if [[ "$test_exit" -eq 0 ]]; then
         success "Tests passed"
 

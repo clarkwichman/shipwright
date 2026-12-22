@@ -64,6 +64,7 @@ export async function markedBy(
 
 const Pull = z.object({
   fork: z.boolean(),
+  conflicts: z.boolean().nullable().default(false),
   state: z.string(),
   merged: z.boolean(),
   head: z.string(),
@@ -104,11 +105,28 @@ const STATUS_MAP: Record<string, Pick<CheckRun, "status" | "conclusion">> = {
 /** The login GitHub shows for comments made with a workflow's built-in GITHUB_TOKEN. */
 export const ACTIONS_BOT_LOGIN = "github-actions[bot]";
 
+function stateFor(v: {
+  fork: boolean;
+  state: string;
+  merged: boolean;
+  head: string;
+  base: string;
+  ref: string;
+}) {
+  if (v.merged) return "merged";
+  if (v.state === "open") return "open";
+  return "closed";
+}
+
+const MERGEABLE_TRIES = 6;
+const MERGEABLE_PAUSE_MS = 3000;
+
 export class GhStewardReader implements StewardReader {
   /** inActions: running in GitHub Actions (GITHUB_ACTIONS=true), where gh may hold the built-in token. */
   constructor(
     private readonly runner: ProcessRunner,
     private readonly inActions = false,
+    private readonly pause: () => Promise<void> = () => Bun.sleep(MERGEABLE_PAUSE_MS),
   ) {}
 
   async self(): Promise<Result<string, AdapterError>> {
@@ -121,17 +139,34 @@ export class GhStewardReader implements StewardReader {
     return login ? ok(login) : err({ kind: "failed", message: "gh api user returned no login" });
   }
 
+  /** GitHub works out whether a PR can merge after it is asked, so an open "unknown" is asked again. */
   async pull(pr: number): Promise<Result<PullSnapshot, AdapterError>> {
+    for (let asked = 1; ; asked++) {
+      const read = await this.readPull(pr);
+      if (!read.ok) return read;
+      const { conflicts, ...pull } = read.value;
+      const known = conflicts !== null || pull.state !== "open";
+      if (known || asked === MERGEABLE_TRIES) return ok({ ...pull, conflicts: conflicts === true });
+      await this.pause();
+    }
+  }
+
+  private async readPull(
+    pr: number,
+  ): Promise<
+    Result<Omit<PullSnapshot, "conflicts"> & { conflicts: boolean | null }, AdapterError>
+  > {
     const jq =
       "{state, merged: (.merged // false), head: .head.sha, base: .base.sha, ref: .head.ref, " +
-      'fork: ((.head.repo.full_name // "") != .base.repo.full_name)}';
+      'fork: ((.head.repo.full_name // "") != .base.repo.full_name), ' +
+      'conflicts: (if .mergeable_state == "dirty" then true elif .mergeable_state == "unknown" then null else false end)}';
     const r = await ghGet(this.runner, `${REPO}/pulls/${pr}`, jq);
     if (!r.ok) return r;
     const p = parseLines(r.value, Pull);
     if (!p.ok) return p;
     const [v] = p.value;
     if (!v) return err({ kind: "failed", message: `no data for PR ${pr}` });
-    const state = v.merged ? "merged" : v.state === "open" ? "open" : "closed";
+    const state = stateFor(v);
     return ok({
       number: pr,
       state,
@@ -139,6 +174,7 @@ export class GhStewardReader implements StewardReader {
       baseSha: v.base,
       headRef: v.ref,
       crossRepository: v.fork,
+      conflicts: v.conflicts,
     });
   }
 
@@ -223,7 +259,7 @@ export class GhStewardReader implements StewardReader {
       if (!rows.ok) return rows;
       out.push(...rows.value.map((c) => toComment(part.kind, c)));
     }
-    return ok(out.sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+    return ok(out.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)));
   }
 }
 

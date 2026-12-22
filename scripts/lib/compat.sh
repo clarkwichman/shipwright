@@ -290,39 +290,26 @@ _compat_is_int() { [[ "${1:-}" =~ ^-?[0-9]+$ ]]; }
 _compat_parse_epoch() {
     local zone="$1" s="${2:-}" out="" core
     if [[ "$zone" == "utc" ]]; then
-        [[ "$s" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z)?$ ]] || return 1
+        [[ "$s" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2}))?$ ]] || return 1
     else
-        # macOS `ps -o lstart=` pads with trailing spaces; trim the ends (keep the inner day padding).
-        s="${s#"${s%%[![:space:]]*}"}"
-        s="${s%"${s##*[![:space:]]}"}"
+        s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"
         [[ "$s" =~ ^[A-Za-z]{3}\ [A-Za-z]{3}\ [\ 0-9]{2}\ [0-9:]{8}\ [0-9]{4}$ ]] || return 1
     fi
     if _compat_date_is_gnu; then
-        if [[ "$zone" == "utc" ]]; then
-            out=$(date -u -d "$s" +%s 2>/dev/null) || out=""
-        else
-            out=$(date -d "$s" +%s 2>/dev/null) || out=""
-        fi
-    elif [[ "$zone" == "utc" ]]; then
-        # Fractional seconds are dropped. BSD `-j -f` fills fields the format does not cover from
-        # the current clock, so a date-only string gets an explicit 00:00:00.
-        core="${s%Z}"
-        core="${core%%.*}"
-        if [[ "$core" == *T* ]]; then
-            out=$(TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$core" +%s 2>/dev/null) || out=""
-        else
-            out=$(TZ=UTC date -j -f "%Y-%m-%d %H:%M:%S" "$core 00:00:00" +%s 2>/dev/null) || out=""
-        fi
-    else
-        # ps lstart is local time, so no TZ override here.
+        if [[ "$zone" == "utc" ]]; then out=$(date -u -d "$s" +%s 2>/dev/null) || out=""; else out=$(date -d "$s" +%s 2>/dev/null) || out=""; fi
+    elif [[ "$zone" == "utc" && ( "$s" == *Z || "$s" != *T* ) ]]; then
+        core="${s%Z}"; core="${core%%.*}"
+        if [[ "$core" == *T* ]]; then out=$(TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$core" +%s 2>/dev/null) || out=""
+        else out=$(TZ=UTC date -j -f "%Y-%m-%d %H:%M:%S" "$core 00:00:00" +%s 2>/dev/null) || out=""; fi
+    elif [[ "$zone" != "utc" ]]; then
         out=$(date -j -f "%a %b %e %H:%M:%S %Y" "$s" +%s 2>/dev/null) || out=""
     fi
     if ! _compat_is_int "$out" && command -v python3 >/dev/null 2>&1; then
         if [[ "$zone" == "utc" ]]; then
-            out=$(python3 -I -c 'import sys, calendar, datetime as d
-s = sys.argv[1].rstrip("Z").split(".")[0]
-f = "%Y-%m-%dT%H:%M:%S" if "T" in s else "%Y-%m-%d"
-print(calendar.timegm(d.datetime.strptime(s, f).timetuple()))' "$s" 2>/dev/null) || out=""
+            out=$(python3 -I -c 'import sys, datetime as d
+s = sys.argv[1]
+dt = d.datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else (s if "T" in s else s + "T00:00:00+00:00"))
+print(int(dt.timestamp()))' "$s" 2>/dev/null) || out=""
         else
             out=$(python3 -I -c 'import sys, time
 print(int(time.mktime(time.strptime(sys.argv[1], "%a %b %d %H:%M:%S %Y"))))' "$s" 2>/dev/null) || out=""
@@ -416,7 +403,7 @@ _smart_model_chain() {
     local env_key
     env_key="SW_MODEL_$(echo "$purpose" | tr '[:lower:]' '[:upper:]')"
     local env_val=""
-    eval 'env_val="${'"$env_key"':-}"' 2>/dev/null || true
+    env_val="${!env_key:-}"
     if [[ -n "$env_val" ]]; then
         echo "$env_val"
         return
@@ -484,7 +471,7 @@ _smart_int() {
     local env_key
     env_key="SW_$(echo "$key" | tr '[:lower:].' '[:upper:]_')"
     local env_val=""
-    eval 'env_val="${'"$env_key"':-}"' 2>/dev/null || true
+    env_val="${!env_key:-}"
     if [[ -n "$env_val" ]]; then
         echo "$env_val"
         return
@@ -576,4 +563,49 @@ _exponential_backoff() {
     delay=$((delay + jitter))
     [ "$delay" -lt 1 ] && delay=1
     echo "$delay"
+}
+
+# _ms_to_secs <milliseconds>
+# Converts integer milliseconds to a decimal second value safe for `sleep` (e.g. 1050 -> 1.050).
+_ms_to_secs() {
+    awk -v ms="${1:-0}" 'BEGIN { printf "%.3f", (ms + 0) / 1000 }'
+}
+
+# _sw_lock_acquire <lock_path> [timeout_secs]
+# Portable advisory lock: uses flock on fd 200 when available, otherwise ${lock_path}.d/pid,
+# created with bash noclobber (O_EXCL), with stale-PID recovery for macOS / minimal hosts.
+# The pid file is the claim: Rust coreutils' mkdir (Ubuntu 26.04) can exit 0 when another
+# process made the directory at the same moment, so mkdir's exit status is not a lock.
+# Call inside a subshell opened with `200>"$lock_path"` and pair with `_sw_lock_release`.
+_sw_lock_acquire() {
+    local lock_path="$1"
+    local timeout_s="${2:-5}"
+    if command -v flock >/dev/null 2>&1; then
+        flock -w "$timeout_s" 200 2>/dev/null
+        return $?
+    fi
+    local lock_dir="${lock_path}.d" waited=0 holder_pid="" me="${BASHPID:-$$}"
+    local max_iters=$(( timeout_s * 20 ))
+    [[ "$max_iters" -lt 1 ]] && max_iters=1
+    until mkdir -p "$lock_dir" 2>/dev/null && (set -C; printf '%s\n' "$me" > "$lock_dir/pid") 2>/dev/null; do
+        holder_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+        if [[ "$holder_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$holder_pid" 2>/dev/null; then
+            rm -f "$lock_dir/pid" 2>/dev/null || true
+            continue
+        fi
+        waited=$((waited + 1))
+        [[ "$waited" -ge "$max_iters" ]] && return 1
+        sleep 0.05
+    done
+    return 0
+}
+
+# _sw_lock_release <lock_path>
+# Releases the mkdir fallback lock acquired by `_sw_lock_acquire` (no-op when flock is used).
+_sw_lock_release() {
+    local lock_path="$1"
+    if ! command -v flock >/dev/null 2>&1; then
+        rm -f "${lock_path}.d/pid" 2>/dev/null || true
+        rmdir "${lock_path}.d" 2>/dev/null || true
+    fi
 }

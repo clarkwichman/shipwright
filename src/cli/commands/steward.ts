@@ -11,16 +11,17 @@ import {
 } from "../../contexts/delivery";
 import type { Command, CommandContext } from "../command";
 import { adapterFailure, isHelpRequest, usageError } from "../shared";
-import { botList, intIn, jobIds, parseStewardFlags, prNumber } from "./steward-flags";
+import { botList, intIn, jobIds, parseFence, parseStewardFlags, prNumber } from "./steward-flags";
 import { renderReport, renderScan } from "./steward-render";
 
 const usage = `USAGE
   shipwright steward inspect --pr N [--history FILE] [--max-rounds N] [--bots a[bot],b[bot]]
                              [--no-checks-ok yes|no] [--format text|json]
   shipwright steward reply   --pr N --sha SHA --report FILE --changed yes|no [--replies FILE]
-                             [--format text|json]
-  shipwright steward rerun   --pr N --jobs ID,ID
+                             [--fence WORK_ID:EPOCH] [--format text|json]
+  shipwright steward rerun   --pr N --jobs ID,ID [--fence WORK_ID:EPOCH]
   shipwright steward push    --pr N --branch B --sha SHA --from SHA [--repo-dir DIR]
+                             [--fence WORK_ID:EPOCH]
   shipwright steward scan    [--base REF] [--format text|json]
 
 DESCRIPTION
@@ -57,9 +58,9 @@ EXIT CODES
 
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   inspect: ["--pr", "--history", "--max-rounds", "--bots", "--no-checks-ok", "--format"],
-  reply: ["--pr", "--sha", "--report", "--replies", "--changed", "--format"],
-  rerun: ["--pr", "--jobs"],
-  push: ["--pr", "--branch", "--sha", "--from", "--repo-dir"],
+  reply: ["--pr", "--sha", "--report", "--replies", "--changed", "--fence", "--format"],
+  rerun: ["--pr", "--jobs", "--fence"],
+  push: ["--pr", "--branch", "--sha", "--from", "--repo-dir", "--fence"],
   scan: ["--base", "--format"],
 };
 const SUBCOMMANDS = Object.keys(ALLOWED);
@@ -67,7 +68,9 @@ const SUBCOMMANDS = Object.keys(ALLOWED);
 async function readOptional(ctx: CommandContext, path: string | undefined): Promise<string | null> {
   if (path === undefined) return "";
   const r = await ctx.files().readText(path);
-  return r.ok ? r.value : r.error.kind === "not_found" ? "" : null;
+  if (r.ok) return r.value;
+  if (r.error.kind === "not_found") return "";
+  return null;
 }
 
 async function inspect(args: readonly string[], ctx: CommandContext): Promise<number> {
@@ -112,12 +115,15 @@ async function reply(args: readonly string[], ctx: CommandContext): Promise<numb
   const changed = f.values["--changed"];
   if (changed !== "yes" && changed !== "no")
     return usageError(ctx.io, usage, "--changed yes|no is required");
+  const fence = parseFence(f.values["--fence"]);
+  if (typeof fence === "string") return usageError(ctx.io, usage, fence);
   const r = await postReplies(ctx.steward(), {
     pr,
     sha,
     offered,
     repliesText: replies ?? "",
     changed: changed === "yes",
+    ...(fence ? { fence } : {}),
   });
   if (!r.ok) return adapterFailure(ctx.io, "steward", r.error);
   const text = `replied to ${r.value.replied.length}; unhandled: ${r.value.unhandled.join(",") || "none"}`;
@@ -130,8 +136,14 @@ async function rerun(args: readonly string[], ctx: CommandContext): Promise<numb
   if (typeof f === "string") return usageError(ctx.io, usage, f);
   const pr = prNumber(f.values["--pr"]);
   const jobs = jobIds(f.values["--jobs"]);
-  for (const v of [pr, jobs]) if (typeof v === "string") return usageError(ctx.io, usage, v);
-  const r = await rerunJobs(ctx.steward(), pr as number, jobs as number[]);
+  const fence = parseFence(f.values["--fence"]);
+  for (const v of [pr, jobs, fence]) if (typeof v === "string") return usageError(ctx.io, usage, v);
+  const r = await rerunJobs(
+    ctx.steward(),
+    pr as number,
+    jobs as number[],
+    typeof fence === "object" ? fence : undefined,
+  );
   if (!r.ok) return adapterFailure(ctx.io, "steward", r.error);
   ctx.io.out(`re-ran ${r.value.length} job(s)`);
   return 0;
@@ -142,6 +154,8 @@ async function push(args: readonly string[], ctx: CommandContext): Promise<numbe
   if (typeof f === "string") return usageError(ctx.io, usage, f);
   const pr = prNumber(f.values["--pr"]);
   if (typeof pr === "string") return usageError(ctx.io, usage, pr);
+  const fence = parseFence(f.values["--fence"]);
+  if (typeof fence === "string") return usageError(ctx.io, usage, fence);
   const branch = f.values["--branch"];
   const sha = f.values["--sha"];
   const from = f.values["--from"];
@@ -154,6 +168,7 @@ async function push(args: readonly string[], ctx: CommandContext): Promise<numbe
     branch,
     sha,
     from,
+    ...(fence ? { fence } : {}),
   });
   if (!r.ok) return adapterFailure(ctx.io, "steward", r.error);
   ctx.io.out(
@@ -170,7 +185,9 @@ async function scan(args: readonly string[], ctx: CommandContext): Promise<numbe
   const r = await scanChange(ctx.steward().change, f.values["--base"] ?? "origin/main");
   if (!r.ok) return adapterFailure(ctx.io, "steward", r.error);
   ctx.io.out(f.json ? JSON.stringify(r.value, null, 2) : renderScan(r.value));
-  return r.value.verdict === "block" ? 3 : r.value.verdict === "fix" ? 4 : 0;
+  if (r.value.verdict === "block") return 3;
+  if (r.value.verdict === "fix") return 4;
+  return 0;
 }
 
 const RUNNERS: Readonly<

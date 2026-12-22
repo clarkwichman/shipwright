@@ -1,16 +1,16 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Re-create store for each test to avoid state leakage
-function createStore() {
+function _createStore() {
   // Reset module cache to get fresh store
   const mod = require("./state");
   return mod.store;
 }
 
+import type { AppState } from "./state";
 // Since the module exports a singleton, we'll test the Store class behavior
 // by importing and using the exported store, resetting between tests
 import { store } from "./state";
-import type { AppState } from "./state";
 
 describe("Store", () => {
   beforeEach(() => {

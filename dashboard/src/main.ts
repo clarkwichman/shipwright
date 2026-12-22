@@ -1,38 +1,31 @@
 // Fleet Command Dashboard - Main Entry Point
 // Boots WebSocket, router, header, modals, and registers all views
 
-import { connect } from "./core/ws";
-import { store } from "./core/state";
-import { setupRouter, registerView } from "./core/router";
 import {
-  setupHeader,
-  renderCostTicker,
-  renderAlertBanner,
-  updateEmergencyBrakeVisibility,
-  updateAmbientIndicator,
   detectCompletions,
+  renderAlertBanner,
+  renderCostTicker,
+  setupHeader,
+  updateAmbientIndicator,
+  updateEmergencyBrakeVisibility,
 } from "./components/header";
-import { setupInterventionModal, setupBulkActions } from "./components/modal";
-
+import { setupBulkActions, setupInterventionModal } from "./components/modal";
+import { registerView, setupRouter } from "./core/router";
+import { store } from "./core/state";
+import { connect } from "./core/ws";
+import { activityView } from "./views/activity";
+import { agentsView } from "./views/agents";
+import { insightsView } from "./views/insights";
+import { machinesView } from "./views/machines";
+import { metricsView } from "./views/metrics";
 // Views
 import { overviewView } from "./views/overview";
-import { agentsView } from "./views/agents";
 import { pipelinesView } from "./views/pipelines";
-import { timelineView } from "./views/timeline";
-import { activityView } from "./views/activity";
-import { metricsView } from "./views/metrics";
-import { machinesView } from "./views/machines";
-import { insightsView } from "./views/insights";
-import { teamView } from "./views/team";
-
-// New visualization views (lazy-loaded when tabs exist)
-import { fleetMapView } from "./views/fleet-map";
-import { pipelineTheaterView } from "./views/pipeline-theater";
-import { agentCockpitView } from "./views/agent-cockpit";
-import { shipyardView } from "./views/shipyard";
 import { qualityView } from "./views/quality";
+import { teamView } from "./views/team";
+import { timelineView } from "./views/timeline";
 
-// Register all views
+// Register all active views (retired legacy hashes show their HTML retirement notice)
 registerView("overview", overviewView);
 registerView("agents", agentsView);
 registerView("pipelines", pipelinesView);
@@ -42,10 +35,6 @@ registerView("metrics", metricsView);
 registerView("machines", machinesView);
 registerView("insights", insightsView);
 registerView("team", teamView);
-registerView("fleet-map", fleetMapView);
-registerView("pipeline-theater", pipelineTheaterView);
-registerView("agent-cockpit", agentCockpitView);
-registerView("shipyard", shipyardView);
 registerView("quality", qualityView);
 
 // Setup header (user menu, daemon control, emergency brake)

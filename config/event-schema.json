@@ -3185,6 +3185,13 @@
         "title"
       ]
     },
+    "strategic.issue_refused": {
+      "required": [],
+      "optional": [
+        "reason",
+        "title"
+      ]
+    },
     "stream.capture_cycle": {
       "required": [],
       "optional": []
@@ -3406,6 +3413,25 @@
       "required": [],
       "optional": [
         "ref"
+      ]
+    },
+    "blast_radius.rejected": {
+      "required": [
+        "violations"
+      ],
+      "optional": [
+        "files_changed",
+        "changed_lines"
+      ]
+    },
+    "model_decorrelation.decided": {
+      "required": [
+        "builder_family",
+        "decorrelated"
+      ],
+      "optional": [
+        "reviewer_families",
+        "overridden"
       ]
     }
   }

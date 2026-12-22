@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, realpathSync } from "node:fs";
 import { createTestEnv } from "../../testing/test-env";
-import { BunProcessRunner } from "./bun-process-runner";
+import { allProcessRunners, BunProcessRunner, isTransientSpawnEbadf } from "./bun-process-runner";
 
 const runner = new BunProcessRunner();
 const fast = new BunProcessRunner({ killGraceMs: 300, drainMs: 300 });
@@ -26,6 +26,22 @@ async function timed<T>(p: Promise<T>): Promise<{ value: T; ms: number }> {
   const value = await p;
   return { value, ms: Date.now() - t };
 }
+
+test("streams each chunk to onOutput while the child runs, and still returns all output", async () => {
+  const seen: string[] = [];
+  let seenBeforeExit = 0;
+  const r = await runner.run({
+    argv: ["sh", "-c", "echo first; sleep 0.3; echo second >&2"],
+    onOutput: (c) => {
+      seen.push(c);
+      if (c.includes("first")) seenBeforeExit = seen.length;
+    },
+  });
+  expect(seenBeforeExit).toBe(1);
+  expect(seen.join("")).toContain("second");
+  expect(r.stdout).toBe("first\n");
+  expect(r.stderr).toBe("second\n");
+});
 
 test("captures stdout, stderr and exit code", async () => {
   const r = await runner.run({ argv: ["sh", "-c", "echo out; echo err >&2; exit 3"] });
@@ -105,28 +121,33 @@ test("killAll terminates an in-flight run", async () => {
 
 test("timed-out run leaves no surviving grandchild that ignores SIGTERM", async () => {
   // Grace must exceed drain, or the SIGKILL timer races run() returning and hides the leak.
+  const env = createTestEnv();
+  const pidFile = `${env.root}/grandchild.pid`;
   const slowGrace = new BunProcessRunner({ killGraceMs: 2000, drainMs: 300 });
   try {
     const r = await slowGrace.run({
-      argv: ["sh", "-c", "(trap '' TERM; exec sleep 41) & sleep 42; wait"],
+      argv: [
+        "sh",
+        "-c",
+        `sh -c 'trap "" TERM; echo $$ > "$1"; exec sleep 41' _ "$1" & sleep 42; wait`,
+        "_",
+        pidFile,
+      ],
       timeoutMs: 200,
     });
     expect(r.timedOut).toBe(true);
+    const pid = Number((await Bun.file(pidFile).text()).trim());
+    expect(pid).toBeGreaterThan(0);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(Bun.spawnSync(["pgrep", "-f", "sleep 41"]).exitCode).toBe(1);
+    expect(isRunning(pid)).toBe(false);
   } finally {
-    const pids = new TextDecoder()
-      .decode(Bun.spawnSync(["pgrep", "-f", "sleep 41"]).stdout)
-      .split("\n")
-      .map(Number)
-      .filter((pid) => pid > 0);
-    for (const pid of pids) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // ESRCH: already gone.
-      }
+    try {
+      const pid = Number((await Bun.file(pidFile).text()).trim());
+      if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+    } catch {
+      // already gone (the expected case) or never started
     }
+    env.cleanup();
   }
 });
 
@@ -191,4 +212,48 @@ test("reapGroup kills a background job left behind by a leader that exited norma
     }
     env.cleanup();
   }
+});
+
+test("isTransientSpawnEbadf matches Bun SystemError-like objects and ignores other errors", () => {
+  expect(isTransientSpawnEbadf({ code: "EBADF", syscall: "epoll_ctl", message: "bad fd" })).toBe(
+    true,
+  );
+  expect(
+    isTransientSpawnEbadf(
+      Object.assign(new Error("EBADF: bad file descriptor"), { code: "EBADF" }),
+    ),
+  ).toBe(true);
+  expect(isTransientSpawnEbadf(Object.assign(new Error("ENOENT"), { code: "ENOENT" }))).toBe(false);
+  expect(isTransientSpawnEbadf(null)).toBe(false);
+});
+
+test("falls back to node:child_process when Bun.spawn repeatedly throws transient EBADF", async () => {
+  const originalSpawn = Bun.spawn;
+  let attempts = 0;
+  (Bun as { spawn: typeof Bun.spawn }).spawn = (() => {
+    attempts++;
+    throw Object.assign(new Error("EBADF: bad file descriptor, epoll_ctl"), {
+      code: "EBADF",
+      syscall: "epoll_ctl",
+    });
+  }) as unknown as typeof Bun.spawn;
+  try {
+    const r = await runner.run({ argv: ["cat"], stdin: "fallback-ok" });
+    expect(attempts).toBe(4);
+    expect(r).toEqual({ exitCode: 0, stdout: "fallback-ok", stderr: "", timedOut: false });
+  } finally {
+    (Bun as { spawn: typeof Bun.spawn }).spawn = originalSpawn;
+  }
+});
+
+test("lists each running child with its age and command, and forgets it once it exits", async () => {
+  const runner = new BunProcessRunner();
+  const run = runner.run({ argv: ["sleep", "0.5"], timeoutMs: 5_000 });
+  await Bun.sleep(100);
+  const during = allProcessRunners.describeRunning(Date.now() + 120_000);
+  expect(during.some((l) => /^pid \d+, 2 min: sleep 0\.5$/.test(l))).toBe(true);
+  await run;
+  expect(allProcessRunners.describeRunning().some((l) => l.endsWith("sleep 0.5"))).toBe(false);
+  const last = allProcessRunners.describeFinished().at(-1) ?? "";
+  expect(last).toMatch(/^pid \d+, exit 0, ended \d\d:\d\d:\d\dZ after [01]s: sleep 0\.5$/);
 });

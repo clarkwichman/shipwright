@@ -35,11 +35,6 @@ _poll_release_claim() {
 }
 
 daemon_poll_issues() {
-    if [[ "$NO_GITHUB" == "true" ]]; then
-        daemon_log INFO "Polling skipped (--no-github)"
-        return
-    fi
-
     # Check for pause flag (set by dashboard, disk_low, or consecutive-failure backoff)
     local pause_file="${PAUSE_FLAG:-$HOME/.shipwright/daemon-pause.flag}"
     if [[ -f "$pause_file" ]]; then
@@ -60,6 +55,16 @@ daemon_poll_issues() {
             daemon_log INFO "Daemon paused — skipping poll"
             return
         fi
+    fi
+
+    # Spawn any queued retries whose retry_after backoff has elapsed (#8801)
+    if type daemon_process_pending_retries >/dev/null 2>&1; then
+        daemon_process_pending_retries || daemon_log WARN "daemon_process_pending_retries failed — continuing"
+    fi
+
+    if [[ "$NO_GITHUB" == "true" ]]; then
+        daemon_log INFO "Polling skipped (--no-github)"
+        return
     fi
 
     # Circuit breaker: skip poll if in backoff window
@@ -328,10 +333,14 @@ daemon_poll_issues() {
             fi
         fi
 
-        # Auto-filed and stuck issues wait for a human to remove the label (ADR-0007).
+        # Held issues (auto-patrol, stuck, failed, infra, or claimed by another machine) wait for a human (ADR-0007, #8802).
         # Polled issues always carry the watch label, so empty or unreadable labels are skipped.
-        if [[ -z "$labels_csv" ]] || ! dispatch_eligible "$labels_csv"; then
-            daemon_log INFO "Issue #${issue_num} skipped: auto-filed, stuck or labels unreadable (a human removes '${PATROL_LABEL:-auto-patrol}' / 'shipwright-stuck' to opt in)"
+        local _own_machine=""
+        if [[ -f "$HOME/.shipwright/machines.json" ]]; then
+            _own_machine=$(jq -r '.machines[] | select(.role == "primary") | .name' "$HOME/.shipwright/machines.json" 2>/dev/null || hostname -s)
+        fi
+        if [[ -z "$labels_csv" ]] || ! dispatch_eligible "$labels_csv" "$_own_machine"; then
+            daemon_log INFO "Issue #${issue_num} skipped: held by label or labels unreadable"
             continue
         fi
 
@@ -390,11 +399,11 @@ daemon_poll_issues() {
 
         # Auto-select pipeline template: PM recommendation (if available) else labels + triage score
         local template=""
-        if [[ "$NO_GITHUB" != "true" ]] && [[ -x "$SCRIPT_DIR/sw-pm.sh" ]]; then
+        if [[ "$NO_GITHUB" != "true" ]] && [[ -x "$SCRIPT_DIR/sw" ]]; then
             local pm_rec
-            pm_rec=$(bash "$SCRIPT_DIR/sw-pm.sh" recommend --json "$issue_num" 2>/dev/null) || true
+            pm_rec=$("$SCRIPT_DIR/sw" pm recommend "$issue_num" --json 2>/dev/null) || true
             if [[ -n "$pm_rec" ]]; then
-                template=$(echo "$pm_rec" | jq -r '.team_composition.template // empty' 2>/dev/null) || true
+                template=$(echo "$pm_rec" | jq -r '.team_composition.template // .team.template // empty' 2>/dev/null) || true
                 # Capability self-assessment: low confidence → upgrade to full template
                 local confidence
                 confidence=$(echo "$pm_rec" | jq -r '.team_composition.confidence_percent // 100' 2>/dev/null) || true
@@ -475,8 +484,12 @@ daemon_poll_issues() {
         local drain_labels drain_score drain_template
         drain_labels=$(echo "$issues_json" | jq -r --argjson n "$drain_issue_num" --arg repo "$drain_repo" \
             '.[] | select(.number == $n) | select($repo == "" or (.repository.nameWithOwner // "") == $repo) | [.labels[].name] | join(",")' 2>/dev/null || echo "")
-        # Auto-filed, stuck or unreadable labels: drop it from the queue
-        if [[ -z "$drain_labels" ]] || ! dispatch_eligible "$drain_labels"; then
+        # Held or unreadable labels: drop it from the queue
+        local _drain_own_machine=""
+        if [[ -f "$HOME/.shipwright/machines.json" ]]; then
+            _drain_own_machine=$(jq -r '.machines[] | select(.role == "primary") | .name' "$HOME/.shipwright/machines.json" 2>/dev/null || hostname -s)
+        fi
+        if [[ -z "$drain_labels" ]] || ! dispatch_eligible "$drain_labels" "$_drain_own_machine"; then
             daemon_log INFO "Dropping queued issue #${drain_issue_num}: not eligible for dispatch"
             _poll_release_claim "$drain_issue_num"
             continue

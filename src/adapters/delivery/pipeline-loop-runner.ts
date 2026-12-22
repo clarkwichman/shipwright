@@ -1,0 +1,159 @@
+import { existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  type PipelineBuildLoopOutput,
+  type PipelineBuildLoopRequest,
+  type PipelineLoopRunner,
+  parseLoopUsage,
+  type StageFailure,
+} from "../../contexts/delivery";
+import type { ProcessRunner } from "../../shared/kernel/ports";
+import { err, ok, type Result } from "../../shared/kernel/result";
+import { testEnv } from "../process/bash-command-runner";
+import { runOrFail } from "../process/run-or-fail";
+import { LESSON_REPO_ENV, LESSON_RUN_ENV } from "./run-lessons";
+
+// 2 h: one agent iteration may take up to 30 min, and the CI pipeline job allows 180 min in all.
+// The old 20 min default killed healthy builds mid-loop (first CI run of the TS pipeline, #9060).
+const DEFAULT_LOOP_TIMEOUT_MS = 7_200_000;
+
+export function resolveLoopTimeoutMs(env: Readonly<Record<string, string | undefined>>): number {
+  const raw = Number(env.SW_BUILD_LOOP_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 5_000 ? raw : DEFAULT_LOOP_TIMEOUT_MS;
+}
+
+/** Lines `sw loop` prints once it has decided how it ends; nothing after them needs the agent. */
+const LOOP_RESULT =
+  /✓ LOOP_COMPLETE accepted|✓ ALREADY_DONE accepted|✗ Circuit breaker tripped|Max iterations \(\d+\) reached|LOOP BUDGET_EXHAUSTED/;
+const LOOP_SUCCESS = /✓ LOOP_COMPLETE accepted|✓ ALREADY_DONE accepted/;
+
+/**
+ * Streams the loop's lines to stderr as they come (buffered, a long build showed nothing in the
+ * job log until it ended), and stops the loop if it is still alive `graceMs` after printing its
+ * result: in #4566 runs 4 and 5 it printed its result, then hung until the CI watchdog cancelled.
+ */
+export function watchForResult(graceMs: number) {
+  const controller = new AbortController();
+  let tail = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const onOutput = (chunk: string) => {
+    process.stderr.write(chunk);
+    if (timer) return;
+    tail = (tail + chunk).slice(-4000);
+    if (!LOOP_RESULT.test(tail)) return;
+    timer = setTimeout(() => {
+      stopped = true;
+      controller.abort();
+    }, graceMs);
+  };
+  return {
+    onOutput,
+    abort: controller.signal,
+    stopped: () => stopped,
+    dispose: () => clearTimeout(timer),
+  };
+}
+
+const loopEnv = ({ lockedTests, lessonRun, issueNumber }: PipelineBuildLoopRequest) => ({
+  SW_TG_LOCKED_TESTS: (lockedTests ?? []).join("\n"),
+  SW_COST_ISSUE: issueNumber ?? "",
+  ...(lessonRun
+    ? { [LESSON_RUN_ENV]: lessonRun.runId, [LESSON_REPO_ENV]: lessonRun.repoRoot }
+    : {}),
+});
+
+/** Invokes `sw loop` with `--repo <scratchDir>` and F9-scrubbed env for the pipeline build stage. */
+export class SubprocessPipelineLoopRunner implements PipelineLoopRunner {
+  private readonly env: Readonly<Record<string, string>>;
+  private readonly timeoutMs: number;
+
+  constructor(
+    private readonly runner: ProcessRunner,
+    env: Readonly<Record<string, string | undefined>>,
+    private readonly scriptDir?: string,
+    private readonly exitGraceMs = 120_000,
+  ) {
+    const clean = testEnv(env);
+    if (scriptDir) {
+      const binDir = join(dirname(scriptDir), "node_modules", ".bin");
+      if (existsSync(binDir)) {
+        clean.PATH = clean.PATH ? `${binDir}:${clean.PATH}` : binDir;
+      }
+    }
+    for (const k of ["PROGRESS_LAST_FILE", "PROGRESS_MARKER_FILE", "GITHUB_RUN_ID"] as const) {
+      if (env[k]) clean[k] = env[k];
+    }
+    this.env = clean;
+    this.timeoutMs = resolveLoopTimeoutMs(env);
+  }
+
+  private resolveSwBin(): string {
+    if (this.scriptDir) {
+      const local = join(this.scriptDir, "sw");
+      if (existsSync(local)) return local;
+    }
+    return "sw";
+  }
+
+  private buildLoopArgv(req: PipelineBuildLoopRequest, goalFile: string): string[] {
+    const argv = [
+      this.resolveSwBin(),
+      "loop",
+      "--goal-file",
+      goalFile,
+      "--repo",
+      req.repoDir,
+      "--max-iterations",
+      String(req.maxIterations),
+    ];
+    if (req.testCmd) argv.push("--test-cmd", req.testCmd);
+    if (req.fastTestCmd) argv.push("--fast-test-cmd", req.fastTestCmd);
+    if (req.model) argv.push("--model", req.model);
+    if (req.effort) argv.push("--effort", req.effort);
+    if (req.dodPath) argv.push("--definition-of-done", req.dodPath);
+    if (req.local) argv.push("--local");
+    if (req.auditAgent) argv.push("--audit-agent", "--session-continuity");
+    return argv;
+  }
+
+  async runBuildLoop(
+    req: PipelineBuildLoopRequest,
+  ): Promise<Result<PipelineBuildLoopOutput, StageFailure>> {
+    // The goal (issue text) goes in a file beside the clone, not in argv: a test that matches
+    // command lines (pgrep -f, pkill -f) would otherwise match, and could kill, the loop (#8711).
+    const goalFile = join(dirname(req.repoDir), "build-goal.md");
+    writeFileSync(goalFile, `${req.goal}\n`, { mode: 0o600 });
+    const argv = this.buildLoopArgv(req, goalFile);
+    const timeoutMs =
+      req.maxMinutes && req.maxMinutes > 0
+        ? Math.min(this.timeoutMs, req.maxMinutes * 60_000)
+        : this.timeoutMs;
+    const env = { ...this.env, ...loopEnv(req) };
+    const watch = watchForResult(this.exitGraceMs);
+    const r = await runOrFail(this.runner, {
+      argv,
+      cwd: req.repoDir,
+      env,
+      timeoutMs,
+      onOutput: watch.onOutput,
+      abort: watch.abort,
+    });
+    watch.dispose();
+    const output = `${r.stdout}\n${r.stderr}`.trim();
+    const usage = parseLoopUsage(r.stdout);
+    if (watch.stopped()) {
+      process.stderr.write(
+        `  ⚠ sw loop printed its result but had not exited ${Math.round(this.exitGraceMs / 1000)}s later; stopped it (#4566)\n`,
+      );
+      if (LOOP_SUCCESS.test(r.stdout)) return ok({ output, ...usage });
+    }
+    if (r.exitCode !== 0 || r.timedOut) {
+      const reason = r.timedOut
+        ? `sw loop timed out after ${Math.round(timeoutMs / 1000)}s`
+        : (r.stderr || r.stdout || `sw loop exited with ${r.exitCode}`).trim();
+      return err({ kind: r.timedOut ? "transient" : "failed", message: reason, usage });
+    }
+    return ok({ output, ...usage });
+  }
+}

@@ -37,7 +37,8 @@ demo/*.gif
 .claude/mutations/
 .claude/testgen/
 .claude/evidence/
-.claude/test-holdout/manifest.json
+.claude/test-holdout/
+.claude/DEEP-ANALYSIS.md
 .claude/tasks.md
 .claude/.fleet-daemon-config.json
 # Temp files of atomic writes (tmp + mv), e.g. daemon-runtime.json.tmp.<pid>
@@ -56,5 +57,5 @@ website/node_modules/
 website/dist/
 website/.astro/
 
-# Shipwright test holdout (sealed tests hidden from agents)
-.claude/test-holdout/.sealed/
+# Native Rust dual-kernel build artifacts
+native/*/target/

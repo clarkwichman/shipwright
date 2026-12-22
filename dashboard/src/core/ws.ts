@@ -1,7 +1,7 @@
 // WebSocket connection with automatic reconnection, stale data indicator, offline resilience
 
-import { store } from "./state";
 import type { FleetState } from "../types/api";
+import { store } from "./state";
 
 let ws: WebSocket | null = null;
 let reconnectDelay = 1000;
@@ -12,6 +12,7 @@ let reconnectAttempts = 0;
 
 function startConnectionTimer(): void {
   stopConnectionTimer();
+  if (!document.getElementById("connection-text")) return;
   connectionTimer = setInterval(() => {
     const connectedAt = store.get("connectedAt");
     if (connectedAt) {
@@ -96,10 +97,21 @@ function showOfflineBanner(show: boolean): void {
   if (banner) banner.style.display = show ? "" : "none";
 }
 
+function handleWsMessage(e: MessageEvent): void {
+  try {
+    const data: FleetState = JSON.parse(e.data);
+    lastDataTime = Date.now();
+    store.update({ fleetState: data, firstRender: false });
+  } catch (err) {
+    console.error("Failed to parse message:", err);
+  }
+}
+
 export function connect(): void {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${protocol}//${location.host}/ws`;
-  ws = new WebSocket(wsUrl);
+  // Same-origin by construction: resolve /ws against the page, then swap the scheme.
+  const url = new URL("/ws", location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(url.href);
 
   ws.onopen = () => {
     reconnectDelay = 1000;
@@ -121,20 +133,7 @@ export function connect(): void {
   };
 
   ws.onerror = () => {};
-
-  ws.onmessage = (e: MessageEvent) => {
-    try {
-      const data: FleetState = JSON.parse(e.data);
-      lastDataTime = Date.now();
-      store.update({
-        fleetState: data,
-        firstRender: false,
-      });
-    } catch (err) {
-      console.error("Failed to parse message:", err);
-    }
-  };
-
+  ws.onmessage = handleWsMessage;
   startStaleDataTimer();
 }
 

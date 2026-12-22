@@ -62,8 +62,8 @@ HANDOFF_PROTECTED="${HANDOFF_PROTECTED:-$HANDOFF_PROTECTED_DEFAULT}"
 
 # Never part of the agent's output: .claude/ holds loop and pipeline runtime state (logs, state
 # files, artifacts) and agent configuration. Runtime state is not code, and the configuration is
-# for humans to change. Changes there are dropped, not delivered.
-HANDOFF_EXCLUDE_PATHSPEC=(':(exclude,top).claude')
+# for humans to change. Dropped, not delivered. (A plain name fails `git add` where it is ignored.)
+HANDOFF_EXCLUDE_PATHSPEC=(':(exclude,top).claud[e]' ':(exclude,top).claud[e]/*')
 
 _handoff_err() { printf 'patch-handoff: %s\n' "$*" >&2; }
 
@@ -108,9 +108,9 @@ handoff_prepare() {
     handoff_check_git || return 1
     [[ "$base" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { _handoff_err "base must be a full sha: $base"; return 1; }
     [[ -e "$dir" ]] && { _handoff_err "agent dir already exists: $dir"; return 1; }
-    _handoff_in "$trusted" cat-file -e "${base}^{commit}" 2>/dev/null \
-        || { _handoff_err "base $base is not a commit in $trusted"; return 1; }
-    _handoff_git clone -q --no-hardlinks --no-checkout --no-tags "$trusted" "$dir" \
+    _handoff_in "$trusted" cat-file -e "${base}^{commit}" 2>/dev/null || { _handoff_err "base $base is not a commit in $trusted"; return 1; }
+    _handoff_git clone -q --no-hardlinks --no-checkout --no-tags -c user.name=shipwright-agent \
+        -c user.email=shipwright-agent@users.noreply.github.com "$trusted" "$dir" \
         || { _handoff_err "clone failed"; return 1; }
     (_handoff_in "$dir" remote remove origin \
         && _handoff_in "$dir" -c advice.detachedHead=false checkout -q --detach "$base") \
@@ -124,8 +124,23 @@ handoff_prepare() {
 # non-ignored files outside .claude/ are moved (their paths are listed in OUT_PATCH.moved).
 handoff_carry_over() {
     local trusted="$1" base="$2" dir="$3" out="$4"
-    handoff_export "$trusted" "$base" "$trusted" "$out" || return 1
-    [[ -s "$out" ]] || return 0
+    local tmp="${out}.carry.tmp.$$"
+    handoff_export "$trusted" "$base" "$trusted" "$tmp" || { rm -f "$tmp"; return 1; }
+    if [[ ! -s "$tmp" ]]; then
+        # Keep a non-empty pre-build.patch from an earlier attempt on the same base commit intact
+        # across retries (#8800), and re-apply it into the fresh agent clone.
+        if [[ -s "$out" && -f "${out}.base" && "$(cat "${out}.base" 2>/dev/null || true)" == "$base" ]]; then
+            rm -f "$tmp"
+            _handoff_in "$dir" apply --index --binary --whitespace=nowarn "$out" \
+                || { _handoff_err "could not carry the trusted checkout's changes into the agent clone"; return 1; }
+            return 0
+        fi
+        rm -f "${out}.base"
+        mv "$tmp" "$out"
+        return 0
+    fi
+    mv "$tmp" "$out"
+    printf '%s\n' "$base" > "${out}.base"
     _handoff_in "$dir" apply --index --binary --whitespace=nowarn "$out" \
         || { _handoff_err "could not carry the trusted checkout's changes into the agent clone"; return 1; }
     _handoff_clean_trusted "$trusted" "$out.moved"

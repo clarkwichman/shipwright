@@ -1,0 +1,286 @@
+import type { Durability, FenceToken, IdempotencyKey } from "../../shared/kernel/durability";
+import type { AdapterError, AgentFailureKind, AgentRunner } from "../../shared/kernel/ports";
+import type { ReceiptKeyring } from "../../shared/kernel/receipt-seal";
+import type { Result } from "../../shared/kernel/result";
+import type { PipelineAcceptancePort } from "./acceptance-ports";
+import type { BaseMergePort } from "./base-merge-port";
+import type { PipelineDeployPort } from "./deploy-ports";
+import type { PipelineTemplate } from "./domain/pipeline-types";
+import type { StageFailure, StageUsage } from "./domain/stage-usage";
+import type { WorkTier } from "./domain/team-planner";
+import type { LessonRunRef, RunLessonsPort } from "./lesson-ports";
+import type { AgentCostRecorder, BudgetChecker, TextArtifactStore } from "./loop-ports";
+import type { CommandRunner, StewardPorts, WriteOutcome } from "./ports";
+
+export type * from "./deploy-ports";
+
+export interface PipelineIssue {
+  readonly number: number;
+  readonly title: string;
+  readonly body: string;
+  readonly labels: readonly string[];
+  readonly milestone?: string;
+  /** Absent when the reader can't tell; only an explicit "closed" stops intake. */
+  readonly state?: "open" | "closed";
+}
+
+export interface PipelineGithubReader {
+  isAvailable(): Promise<boolean>;
+  getIssue(issueNumber: number): Promise<Result<PipelineIssue, AdapterError>>;
+}
+
+export interface CreatePullRequestInput {
+  readonly title: string;
+  readonly body: string;
+  readonly base: string;
+  readonly head: string;
+  readonly labels: readonly string[];
+  readonly reviewers: readonly string[];
+}
+
+export interface CreatedPullRequest {
+  readonly url: string;
+  readonly action: WriteOutcome;
+}
+
+/**
+ * Fenced GitHub writes for the delivery pipeline (rule F10: implemented ONLY in
+ * `src/adapters/github/gh-github-writer.ts`). Every call requires a live `FenceToken` and
+ * `IdempotencyKey` checked via `SideEffects`.
+ */
+export interface DeliveryGithubWriter {
+  createPullRequest(
+    fence: FenceToken,
+    key: IdempotencyKey,
+    req: CreatePullRequestInput,
+  ): Promise<Result<CreatedPullRequest, AdapterError>>;
+  commentOnIssue(
+    fence: FenceToken,
+    key: IdempotencyKey,
+    issueNumber: number,
+    body: string,
+  ): Promise<Result<WriteOutcome, AdapterError>>;
+  editIssueLabels(
+    fence: FenceToken,
+    key: IdempotencyKey,
+    issueNumber: number,
+    addLabels: readonly string[],
+  ): Promise<Result<WriteOutcome, AdapterError>>;
+  pushBranch(
+    fence: FenceToken,
+    key: IdempotencyKey,
+    repoDir: string,
+    branch: string,
+  ): Promise<Result<WriteOutcome, AdapterError>>;
+  /**
+   * Squash-merges a PR (the `merge` stage). Optional: without it the merge stage fails closed. With
+   * `headSha`, GitHub refuses when the PR has moved on from that commit.
+   */
+  mergePullRequestSquash?(
+    fence: FenceToken,
+    key: IdempotencyKey,
+    pr: number,
+    headSha?: string,
+  ): Promise<Result<WriteOutcome, AdapterError>>;
+}
+
+export interface PipelineGitPort {
+  isGitRepo(cwd: string): Promise<boolean>;
+  repoRoot(cwd: string): Promise<Result<string, AdapterError>>;
+  currentBranch(cwd: string): Promise<Result<string, AdapterError>>;
+  headSha(cwd: string): Promise<Result<string, AdapterError>>;
+  checkoutNewBranch(cwd: string, branch: string): Promise<Result<void, AdapterError>>;
+  /** True when the branch is left over from an earlier run. */
+  branchExists?(cwd: string, branch: string): Promise<boolean>;
+  checkoutBranch(cwd: string, branch: string): Promise<Result<void, AdapterError>>;
+  detectTestCmd(cwd: string): Promise<string>;
+  diffStat(cwd: string, baseBranch: string): Promise<string>;
+  /** What the base branch resolves to here; null when it does not exist, so nothing can be compared. */
+  resolveBase?(cwd: string, baseBranch: string): Promise<string | null>;
+  /** The change against the base, cut at `maxChars` (default `MAX_DIFF_CHARS`, for prompts). */
+  diffText?(cwd: string, baseBranch: string, maxChars?: number): Promise<string>;
+  /** Untruncated list of all paths touched between baseBranch and HEAD (null on git error). */
+  changedFiles?(cwd: string, baseBranch: string): Promise<readonly string[] | null>;
+  /** Lines added plus removed between baseBranch and HEAD; null when unknown (binary, git error). */
+  changedLines?(cwd: string, baseBranch: string): Promise<number | null>;
+}
+
+/** ADR-0011 judged patch handoff: build loop runs in a disposable clone and crosses only as a judged patch. */
+export interface PatchHandoffPort {
+  prepare(trustedRepo: string, baseSha: string): Promise<Result<string, AdapterError>>;
+  exportAndApply(
+    trustedRepo: string,
+    baseSha: string,
+    agentDir: string,
+    commitMessage: string,
+  ): Promise<Result<{ readonly applied: boolean; readonly sha?: string }, AdapterError>>;
+  /** Lets tests run in the clone: links the trusted repo's installed packages into it, if any. */
+  linkDependencies?(trustedRepo: string, agentDir: string): Promise<void>;
+  cleanup(agentDir: string): Promise<void>;
+}
+
+export interface PipelineTemplateLoader {
+  find(
+    name: string,
+    projectRoot: string,
+  ): Promise<Result<{ readonly path: string; readonly template: PipelineTemplate }, AdapterError>>;
+  list(projectRoot: string): Promise<Result<readonly PipelineTemplate[], AdapterError>>;
+}
+
+export interface PipelineBuildLoopRequest {
+  readonly repoDir: string;
+  readonly goal: string;
+  readonly testCmd: string;
+  readonly fastTestCmd?: string;
+  readonly maxIterations: number;
+  readonly maxMinutes?: number;
+  readonly model: string;
+  readonly effort?: string;
+  readonly dodPath?: string;
+  readonly local: boolean;
+  readonly auditAgent?: boolean;
+  readonly lockedTests?: readonly string[];
+  /** The issue the loop writes its agents' cost to. */
+  readonly issueNumber?: string;
+  /** The run the loop learns for (ADR-0048). */
+  readonly lessonRun?: LessonRunRef;
+}
+
+export interface PipelineBuildLoopOutput extends StageUsage {
+  readonly output: string;
+}
+
+export interface PipelineLoopRunner {
+  runBuildLoop(
+    req: PipelineBuildLoopRequest,
+  ): Promise<Result<PipelineBuildLoopOutput, StageFailure>>;
+}
+
+export interface PipelineRouteAdvice {
+  readonly decisionId: string;
+  /** False in shadow mode: the decision is only logged and must not change the run (ADR-0014). */
+  readonly applies: boolean;
+  readonly tier: WorkTier;
+  readonly score: number;
+  readonly model: string;
+  readonly effort: string;
+  readonly attempts: number;
+  readonly budgetUsd: number;
+  readonly template: string;
+  readonly reasons: readonly string[];
+}
+
+export interface PipelineRouteOutcome {
+  readonly decisionId: string;
+  readonly result: "success" | "failure";
+  readonly costUsd: number;
+  readonly agentFailure?: AgentFailureKind;
+}
+
+export interface PipelineMergeRiskSummary {
+  readonly probability: number;
+  readonly verdict: "pass" | "warn" | "block";
+  readonly model: string;
+  readonly drivers: readonly string[];
+}
+
+export interface DecomposedTaskSpec {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly dependsOn: readonly string[];
+  readonly ownedPaths?: readonly string[];
+}
+
+export interface PipelineHoldoutOutcome {
+  readonly passed: boolean;
+  readonly totalCases: number;
+  readonly passedCases: number;
+  readonly output: string;
+}
+
+export interface PipelineFactoryEvalOutcome {
+  readonly verdict: "promote" | "hold" | "regress";
+  readonly blocking: boolean;
+  readonly summary: string;
+  readonly markdown: string;
+}
+
+export interface PipelineIntelligencePort {
+  gateUntrusted(
+    texts: readonly string[],
+    labels: readonly string[],
+  ): { readonly allowed: boolean; readonly reason?: string };
+  routeWork?(input: {
+    readonly title: string;
+    readonly body: string;
+    readonly labels: readonly string[];
+    readonly issueNumber?: number;
+  }): Promise<Result<PipelineRouteAdvice, AdapterError>>;
+  recordRouteOutcome?(outcome: PipelineRouteOutcome): Promise<void>;
+  loadGovernanceBrief?(repoRoot: string, baseBranch: string): Promise<string>;
+  loadRepoBrief?(repoRoot: string, query: string): Promise<string>;
+  selectFastTestCmd?(repoRoot: string, baseBranch: string): Promise<string | undefined>;
+  loadDecomposedDag?(repoRoot: string, issueNumber: string): Promise<readonly DecomposedTaskSpec[]>;
+  verifyHiddenHoldouts?(repoRoot: string, issueId: string): Promise<PipelineHoldoutOutcome | null>;
+  evaluateFactoryGate?(repoRoot: string): Promise<PipelineFactoryEvalOutcome | null>;
+  scoreMergeRisk?(input: {
+    readonly repoRoot: string;
+    readonly baseBranch: string;
+    readonly title: string;
+    readonly body: string;
+    readonly ownTestsPass: boolean;
+  }): Promise<PipelineMergeRiskSummary | null>;
+  sha256?(text: string): string;
+}
+
+export interface PipelineProofSummary {
+  readonly status: "pass" | "fail" | "skipped";
+  readonly blocked: boolean;
+  readonly section: string;
+  readonly failures: readonly string[];
+}
+
+export interface PipelineProofPort {
+  runAppProof(
+    repoRoot: string,
+    baseRef: string,
+    label: string,
+  ): Promise<Result<PipelineProofSummary, AdapterError>>;
+}
+
+export interface PipelinePreflightPort {
+  check(projectRoot: string): Promise<Result<void, AdapterError>>;
+}
+export interface PipelinePorts {
+  readonly durability: Durability;
+  readonly agent: AgentRunner;
+  readonly commands: CommandRunner;
+  readonly git: PipelineGitPort;
+  readonly handoff: PatchHandoffPort;
+  /** Merges the base into the branch (ADR-0049); without it a conflict is left to a person. */
+  readonly baseMerge?: BaseMergePort;
+  readonly acceptance: PipelineAcceptancePort;
+  readonly githubReader: PipelineGithubReader;
+  readonly githubWriter: DeliveryGithubWriter;
+  readonly artifacts: TextArtifactStore;
+  readonly templates: PipelineTemplateLoader;
+  readonly loopRunner: PipelineLoopRunner;
+  readonly costs: AgentCostRecorder;
+  readonly preflight: PipelinePreflightPort;
+  readonly intelligence?: PipelineIntelligencePort;
+  readonly lessons?: RunLessonsPort;
+  readonly proof?: PipelineProofPort;
+  readonly receiptKeys?: ReceiptKeyring;
+  /** PR steward reads and writes (ADR-0017); without them `steward` and `merge` fail closed. */
+  readonly steward?: StewardPorts;
+  /** `SHIPWRIGHT_DEPLOY_CMD`; without it `deploy` fails closed. */
+  readonly deploy?: PipelineDeployPort;
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** Daily budget; agent stages do not start once it is spent. */
+  readonly budget?: BudgetChecker;
+  /** Run-scoped CI progress marker (W2-06); updated on succeeded stage transitions. */
+  readonly progressMarker?: import("./loop-ports").LoopProgressMarkerPort;
+  readonly now: () => number;
+  readonly cwd: () => string;
+}

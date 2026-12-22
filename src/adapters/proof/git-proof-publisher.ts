@@ -14,9 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import type { ProofBranchWriter } from "../../contexts/integrations";
 import type { ProofFile, ProofPublisher } from "../../contexts/quality";
-import { idempotencyKey } from "../../shared/kernel/durability";
+import { type Durability, idempotencyKey } from "../../shared/kernel/durability";
 import type { AdapterError } from "../../shared/kernel/ports";
 import { err, ok, type Result } from "../../shared/kernel/result";
+import { trimChars } from "../../shared/kernel/text";
+import { withStateLease } from "../state/state-lease";
 
 /**
  * Hands a proof run's files to the proof branch writer (ADR-0019). The app under test runs as the
@@ -31,10 +33,7 @@ const MAX_TOTAL = 60_000_000;
 const PATH = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,120}){0,3}$/;
 
 export function labelSlug(label: string): string {
-  const slug = label
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^[-.]+|[-.]+$/g, "")
-    .slice(0, 60);
+  const slug = trimChars(label.replace(/[^A-Za-z0-9._-]+/g, "-"), "-.").slice(0, 60);
   return slug === "" ? "run" : slug;
 }
 
@@ -59,6 +58,7 @@ export class GitProofPublisher implements ProofPublisher {
   constructor(
     private readonly writer: ProofBranchWriter,
     private readonly repoRoot: string,
+    private readonly durability: Durability,
   ) {}
 
   async publish(
@@ -75,7 +75,9 @@ export class GitProofPublisher implements ProofPublisher {
       const prefix = `${labelSlug(label)}/${staged.value.hash.slice(0, 12)}`;
       const key = idempotencyKey("proof", prefix, staged.value.hash);
       const upload = { repoRoot: this.repoRoot, dir: staging, files: staged.value.files, prefix };
-      const r = await this.writer.publishProof(key, upload);
+      const r = await withStateLease(this.durability, `proof:${prefix}`, (fence) =>
+        this.writer.publishProof(fence, key, upload),
+      );
       return r.ok ? ok(r.value.baseUrl) : r;
     } finally {
       rmSync(staging, { recursive: true, force: true });

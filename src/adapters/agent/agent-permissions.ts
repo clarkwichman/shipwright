@@ -78,6 +78,7 @@ export const AGENT_DENIED_TOOLS: readonly string[] = [
   "Bash(telnet *)",
   "Bash(sudo *)",
   "Bash(doas *)",
+  "Bash(*base-repin*)",
   "Bash(git push *)",
   "Bash(git fetch *)",
   "Bash(git pull *)",
@@ -110,8 +111,49 @@ export const AGENT_DENIED_TOOLS: readonly string[] = [
   "Edit(config/models.json)",
   "Edit(tools/models/**)",
   "Edit(scripts/lib/test-gate-env.sh)",
+  "Edit(scripts/lib/pipeline-base.sh)",
+  "Edit(scripts/lib/pipeline-base-proof.sh)",
+  "Edit(scripts/lib/test-gate-baseline.sh)",
+  "Edit(scripts/lib/test-gate-base-safety.sh)",
+  "Edit(scripts/lib/pipeline-stages-build.sh)",
+  "Edit(scripts/lib/pipeline-test-judge.sh)",
   "Edit(.github/**)",
   "Edit(tools/arch/**)",
+  "Edit(~/.gitconfig)",
+  "Edit(~/Library/LaunchAgents/**)",
+  "Edit(~/.shipwright/**)",
+];
+
+/**
+ * Where tools installed for one user live. `blockReadsOutsideWorkingDirectories` hides the whole home
+ * folder from the agent's Bash commands, so without these `bun`, `node` or `cargo` is "command not
+ * found". Only folders that hold tools and packages: never a folder that also holds a credential file.
+ */
+const TOOLCHAIN_DIRS: readonly string[] = [
+  "~/.asdf",
+  "~/.bun/bin",
+  "~/.bun/install",
+  "~/.cargo/bin",
+  "~/.cargo/git",
+  "~/.cargo/registry",
+  "~/.deno/bin",
+  "~/.fnm",
+  "~/.local/bin",
+  "~/.local/share/fnm",
+  "~/.local/share/mise",
+  "~/.local/share/pnpm",
+  "~/.local/share/uv",
+  "~/.npm-global",
+  "~/.nvm",
+  "~/.pyenv",
+  "~/.rbenv",
+  "~/.rustup",
+  "~/.sdkman/candidates",
+  "~/.volta",
+  "~/go/bin",
+  "~/go/pkg",
+  "~/Library/Application Support/fnm",
+  "~/Library/pnpm",
 ];
 
 /** The Bash sandbox: no network domains, fail closed when the sandbox cannot start (mirrors the JSON). */
@@ -123,8 +165,20 @@ export const AGENT_SANDBOX: SdkSandbox = {
   network: { allowedDomains: [] },
   filesystem: {
     denyRead: ["~/.ssh", "~/.config/gh", "~/.netrc", "~/.aws", "~/.gnupg", "~/Library/Keychains"],
+    allowRead: [...TOOLCHAIN_DIRS],
   },
 };
+
+/**
+ * The sandbox for one call. A caller that lists plain `Bash` gets every command the deny list does not
+ * name, held by the sandbox: no network, writes only to the workspace, protected paths read-only.
+ * Matching allowed spellings instead refused `bash x-test.sh; echo $?`, `cd scripts` and multi-line
+ * commit messages, while a test script the agent wrote could already run any program (#4566).
+ */
+export const sandboxFor = (allowedTools: readonly string[]): SdkSandbox => ({
+  ...AGENT_SANDBOX,
+  autoAllowBashIfSandboxed: allowedTools.includes("Bash"),
+});
 
 /** The inline settings the runner sends: hooks off, and the permissions block. */
 export const AGENT_SETTINGS: SdkSettings = {

@@ -51,18 +51,22 @@ const rule = (method: string, pattern: RegExp, permission: Permission): RouteRul
 
 /** Every mutating route the server handles, with the permission it needs. */
 export const MUTATING_ROUTES: readonly RouteRule[] = [
-  // Run interventions: abort, pause, resume, skip, message, bulk.
+  // Run interventions: abort, pause, resume, message, bulk.
   rule("POST", /^\/api\/intervention\/bulk$/, "intervene"),
   rule("POST", /^\/api\/intervention\/[^/]+(\/[^/]+)?$/, "intervene"),
   rule("POST", /^\/api\/claim$/, "intervene"),
   rule("POST", /^\/api\/claim\/release$/, "intervene"),
+  // A2A v1.0 JSON-RPC task delegation and autonomous SRE triggers.
+  rule("POST", /^\/a2a$/, "intervene"),
+  rule("POST", /^\/api\/sre\/trigger$/, "intervene"),
   // Daemon control.
   rule("POST", /^\/api\/emergency-brake$/, "control-daemon"),
   rule("POST", /^\/api\/daemon\/(start|stop|pause|resume|patrol)$/, "control-daemon"),
   rule("POST", /^\/api\/machines\/[^/]+\/health-check$/, "control-daemon"),
-  // Approvals.
+  // Approvals and HITL governance controls.
   rule("POST", /^\/api\/approval-gates\/\d+\/(approve|reject)$/, "approve"),
-  // Configuration.
+  rule("POST", /^\/api\/frontier\/hitl$/, "approve"),
+  // Configuration and telemetry ingest.
   rule("POST", /^\/api\/machines$/, "configure"),
   rule("PATCH", /^\/api\/machines\/[^/]+$/, "configure"),
   rule("DELETE", /^\/api\/machines\/[^/]+$/, "configure"),
@@ -70,6 +74,7 @@ export const MUTATING_ROUTES: readonly RouteRule[] = [
   rule("DELETE", /^\/api\/notifications\/webhook$/, "configure"),
   rule("POST", /^\/api\/approval-gates$/, "configure"),
   rule("POST", /^\/api\/quality-gates$/, "configure"),
+  rule("POST", /^\/api\/otlp\/v1\/traces$/, "configure"),
   // Fleet worker presence and CI webhooks: workers use the fleet token. A browser session
   // never needs these, so a session caller must be an admin.
   rule("POST", /^\/api\/connect\/(heartbeat|disconnect)$/, "configure"),
@@ -90,6 +95,8 @@ export const PUBLIC_MUTATIONS: readonly RouteRule[] = [
   rule("POST", /^\/auth\/logout$/, "read"),
   rule("POST", /^\/api\/join$/, "read"),
   rule("POST", /^\/api\/team\/invite\/verify$/, "read"),
+  // GitHub webhooks authenticate via X-Hub-Signature-256 HMAC-SHA256 (fail closed with 401).
+  rule("POST", /^\/api\/webhook\/github$/, "read"),
 ];
 
 const matches = (rules: readonly RouteRule[], method: string, pathname: string) =>

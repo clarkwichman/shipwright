@@ -9,15 +9,26 @@ their `domain`/`application` layers, adapters, the kernel and the entry points. 
 flowchart LR
   subgraph ctx_adapters["adapters"]
     adapters["adapters"]
+    adapters_a2a["adapters/a2a"]
     adapters_agent["adapters/agent"]
     adapters_bench["adapters/bench"]
+    adapters_delivery["adapters/delivery"]
+    adapters_durability["adapters/durability"]
     adapters_env["adapters/env"]
+    adapters_eval["adapters/eval"]
     adapters_git["adapters/git"]
     adapters_github["adapters/github"]
+    adapters_integrations["adapters/integrations"]
+    adapters_learning["adapters/learning"]
+    adapters_observability["adapters/observability"]
+    adapters_orchestration["adapters/orchestration"]
+    adapters_platform["adapters/platform"]
     adapters_process["adapters/process"]
     adapters_proof["adapters/proof"]
+    adapters_quality["adapters/quality"]
     adapters_state["adapters/state"]
     adapters_store["adapters/store"]
+    adapters_teams["adapters/teams"]
     adapters_tmux["adapters/tmux"]
   end
   subgraph ctx_delivery["delivery"]
@@ -30,6 +41,11 @@ flowchart LR
     governance_application["governance/application"]
     governance_domain["governance/domain"]
   end
+  subgraph ctx_integrations["integrations"]
+    integrations["integrations"]
+    integrations_application["integrations/application"]
+    integrations_domain["integrations/domain"]
+  end
   subgraph ctx_intelligence["intelligence"]
     intelligence["intelligence"]
     intelligence_application["intelligence/application"]
@@ -39,6 +55,11 @@ flowchart LR
     learning["learning"]
     learning_application["learning/application"]
     learning_domain["learning/domain"]
+  end
+  subgraph ctx_observability["observability"]
+    observability["observability"]
+    observability_application["observability/application"]
+    observability_domain["observability/domain"]
   end
   subgraph ctx_orchestration["orchestration"]
     orchestration["orchestration"]
@@ -60,12 +81,40 @@ flowchart LR
     quality_application["quality/application"]
     quality_domain["quality/domain"]
   end
+  subgraph ctx_teams["teams"]
+    teams["teams"]
+    teams_application["teams/application"]
+    teams_domain["teams/domain"]
+  end
   cli["cli"]
-  integrations["integrations"]
   kernel["kernel"]
   main["main"]
   shutdown["shutdown"]
+  adapters --> adapters_a2a
+  adapters --> adapters_delivery
+  adapters --> adapters_env
+  adapters --> adapters_git
+  adapters --> adapters_github
+  adapters --> adapters_integrations
+  adapters --> adapters_learning
+  adapters --> adapters_observability
+  adapters --> adapters_orchestration
+  adapters --> adapters_platform
+  adapters --> adapters_process
+  adapters --> adapters_proof
+  adapters --> adapters_quality
+  adapters --> adapters_state
+  adapters --> adapters_teams
   adapters --> kernel
+  adapters --> observability
+  adapters --> orchestration
+  adapters --> planning
+  adapters --> platform
+  adapters_a2a --> integrations
+  adapters_a2a --> kernel
+  adapters_agent --> adapters_process
+  adapters_agent --> delivery
+  adapters_agent --> intelligence
   adapters_agent --> kernel
   adapters_bench --> adapters
   adapters_bench --> adapters_github
@@ -73,9 +122,32 @@ flowchart LR
   adapters_bench --> adapters_state
   adapters_bench --> kernel
   adapters_bench --> quality
+  adapters_delivery --> adapters
+  adapters_delivery --> adapters_agent
+  adapters_delivery --> adapters_git
+  adapters_delivery --> adapters_github
+  adapters_delivery --> adapters_observability
+  adapters_delivery --> adapters_process
+  adapters_delivery --> adapters_proof
+  adapters_delivery --> adapters_state
+  adapters_delivery --> delivery
+  adapters_delivery --> governance
+  adapters_delivery --> intelligence
+  adapters_delivery --> kernel
+  adapters_delivery --> learning
+  adapters_delivery --> observability
+  adapters_delivery --> orchestration
+  adapters_delivery --> quality
+  adapters_durability --> adapters
+  adapters_durability --> kernel
+  adapters_env --> adapters
+  adapters_env --> adapters_agent
   adapters_env --> adapters_process
   adapters_env --> kernel
   adapters_env --> platform
+  adapters_eval --> kernel
+  adapters_eval --> quality
+  adapters_git --> adapters_agent
   adapters_git --> adapters_process
   adapters_git --> delivery
   adapters_git --> governance
@@ -83,13 +155,47 @@ flowchart LR
   adapters_git --> kernel
   adapters_git --> planning
   adapters_git --> quality
+  adapters_github --> adapters
+  adapters_github --> adapters_durability
   adapters_github --> adapters_git
   adapters_github --> adapters_process
+  adapters_github --> adapters_state
   adapters_github --> delivery
   adapters_github --> integrations
   adapters_github --> kernel
   adapters_github --> orchestration
+  adapters_github --> planning
   adapters_github --> quality
+  adapters_integrations --> adapters
+  adapters_integrations --> adapters_process
+  adapters_integrations --> adapters_state
+  adapters_integrations --> integrations
+  adapters_integrations --> kernel
+  adapters_learning --> adapters
+  adapters_learning --> adapters_state
+  adapters_learning --> delivery
+  adapters_learning --> governance
+  adapters_learning --> kernel
+  adapters_learning --> learning
+  adapters_learning --> quality
+  adapters_observability --> adapters
+  adapters_observability --> adapters_process
+  adapters_observability --> kernel
+  adapters_observability --> observability
+  adapters_orchestration --> adapters
+  adapters_orchestration --> adapters_git
+  adapters_orchestration --> adapters_github
+  adapters_orchestration --> adapters_process
+  adapters_orchestration --> adapters_state
+  adapters_orchestration --> delivery
+  adapters_orchestration --> kernel
+  adapters_orchestration --> orchestration
+  adapters_platform --> adapters
+  adapters_platform --> adapters_agent
+  adapters_platform --> adapters_process
+  adapters_platform --> adapters_state
+  adapters_platform --> kernel
+  adapters_platform --> platform
   adapters_process --> delivery
   adapters_process --> intelligence
   adapters_process --> kernel
@@ -97,33 +203,67 @@ flowchart LR
   adapters_proof --> adapters
   adapters_proof --> adapters_github
   adapters_proof --> adapters_process
+  adapters_proof --> adapters_state
   adapters_proof --> integrations
   adapters_proof --> kernel
   adapters_proof --> quality
+  adapters_quality --> adapters
+  adapters_quality --> adapters_github
+  adapters_quality --> adapters_process
+  adapters_quality --> adapters_state
+  adapters_quality --> kernel
+  adapters_quality --> quality
+  adapters_state --> adapters
+  adapters_state --> adapters_agent
+  adapters_state --> adapters_delivery
+  adapters_state --> adapters_durability
+  adapters_state --> adapters_git
+  adapters_state --> adapters_github
+  adapters_state --> adapters_process
   adapters_state --> intelligence
   adapters_state --> kernel
+  adapters_state --> learning
   adapters_state --> orchestration
   adapters_state --> planning
   adapters_state --> quality
   adapters_store --> kernel
+  adapters_teams --> adapters
+  adapters_teams --> adapters_process
+  adapters_teams --> adapters_state
+  adapters_teams --> kernel
+  adapters_teams --> teams
   adapters_tmux --> adapters_process
   adapters_tmux --> kernel
+  cli --> adapters_agent
+  cli --> adapters_delivery
+  cli --> adapters_process
   cli --> delivery
   cli --> governance
+  cli --> integrations
   cli --> intelligence
   cli --> kernel
   cli --> learning
   cli --> main
+  cli --> observability
   cli --> orchestration
   cli --> planning
   cli --> platform
   cli --> quality
+  cli --> shutdown
+  cli --> teams
   delivery --> delivery_application
   delivery --> delivery_domain
   delivery --> kernel
   delivery_application --> delivery
   delivery_application --> delivery_domain
+  delivery_application --> governance
+  delivery_application --> intelligence
   delivery_application --> kernel
+  delivery_application --> learning
+  delivery_application --> orchestration
+  delivery_application --> planning
+  delivery_application --> quality
+  delivery_domain --> kernel
   governance --> governance_application
   governance --> governance_domain
   governance --> kernel
@@ -131,7 +271,14 @@ flowchart LR
   governance_application --> governance_domain
   governance_application --> kernel
   governance_application --> learning
+  governance_domain --> kernel
+  integrations --> integrations_application
+  integrations --> integrations_domain
   integrations --> kernel
+  integrations_application --> integrations
+  integrations_application --> integrations_domain
+  integrations_application --> kernel
+  integrations_domain --> kernel
   intelligence --> intelligence_application
   intelligence --> intelligence_domain
   intelligence --> kernel
@@ -139,51 +286,71 @@ flowchart LR
   intelligence_application --> intelligence
   intelligence_application --> intelligence_domain
   intelligence_application --> kernel
+  intelligence_domain --> kernel
+  learning --> kernel
   learning --> learning_application
   learning --> learning_domain
   learning_application --> kernel
+  learning_application --> learning
   learning_application --> learning_domain
   learning_domain --> kernel
   main --> adapters
   main --> adapters_agent
   main --> adapters_bench
-  main --> adapters_env
   main --> adapters_git
   main --> adapters_github
   main --> adapters_process
-  main --> adapters_proof
   main --> adapters_state
   main --> cli
   main --> delivery
-  main --> intelligence
+  main --> kernel
   main --> orchestration
-  main --> planning
-  main --> platform
   main --> quality
-  main --> shutdown
+  observability --> kernel
+  observability --> observability_application
+  observability --> observability_domain
+  observability_application --> kernel
+  observability_application --> observability
+  observability_application --> observability_domain
+  observability_domain --> kernel
   orchestration --> integrations
   orchestration --> kernel
   orchestration --> orchestration_application
   orchestration --> orchestration_domain
   orchestration_application --> integrations
   orchestration_application --> kernel
+  orchestration_application --> learning
   orchestration_application --> orchestration
   orchestration_application --> orchestration_domain
+  orchestration_domain --> kernel
   planning --> kernel
   planning --> planning_application
   planning --> planning_domain
+  planning_application --> kernel
   planning_application --> planning
   planning_application --> planning_domain
+  planning_domain --> kernel
   platform --> kernel
   platform --> platform_application
   platform --> platform_domain
+  platform_application --> delivery
+  platform_application --> intelligence
   platform_application --> kernel
+  platform_application --> learning
+  platform_application --> observability
   platform_application --> platform
   platform_application --> platform_domain
+  platform_domain --> kernel
   quality --> kernel
   quality --> quality_application
   quality --> quality_domain
   quality_application --> kernel
   quality_application --> quality
   quality_application --> quality_domain
+  quality_domain --> kernel
+  teams --> teams_application
+  teams --> teams_domain
+  teams_application --> kernel
+  teams_application --> teams
+  teams_application --> teams_domain
 ```

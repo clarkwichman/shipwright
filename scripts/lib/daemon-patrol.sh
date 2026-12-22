@@ -97,23 +97,21 @@ patrol_docs_autosync_self_pid() {
     rm -f "$tmp"
 }
 
-# Prints the host name recorded in the lock, or "unknown" when the host name is unavailable.
+# Prints a stable host identifier for the lock (/etc/machine-id, macOS LocalHostName, or hostname).
 patrol_docs_autosync_host() {
-    local host
-    host=$(hostname 2>/dev/null | tr -d ' ' || true)
-    [[ -n "$host" ]] || host="unknown"
-    echo "$host"
+    local host=""
+    if [[ -r /etc/machine-id ]]; then host=$(tr -d ' \n' < /etc/machine-id 2>/dev/null || true); fi
+    if [[ -z "$host" ]] && command -v scutil >/dev/null 2>&1; then host=$(scutil --get LocalHostName 2>/dev/null | tr -d ' ' || true); fi
+    [[ -n "$host" ]] || host=$(hostname 2>/dev/null | tr -d ' ' || true)
+    echo "${host:-unknown}"
 }
 
-# Removes a lock entry that was moved aside: a symlink, or a legacy directory with a pid file.
+# Removes a moved-aside lock entry (symlink or legacy directory, including non-empty *.lock.stale.*).
 patrol_docs_autosync_remove_entry() {
     local entry="$1"
     if [[ -d "$entry" && ! -L "$entry" ]]; then
-        rm -f "$entry/pid"
-        rmdir "$entry" 2>/dev/null || true
-    else
-        rm -f "$entry"
-    fi
+        rm -f "$entry/pid"; rmdir "$entry" 2>/dev/null || { [[ "$entry" == *.lock.stale.* ]] && rm -rf "$entry" 2>/dev/null || true; }
+    else rm -f "$entry"; fi
 }
 
 # Writes content to dest atomically: a temp file in the same directory, then mv.
@@ -1510,9 +1508,9 @@ Auto-detected by \`shipwright daemon patrol\` on $(now_iso)." \
 
     echo -e "  ${BOLD}Dead Pane Reaping${RESET}"
     pre_check_findings=$total_findings
-    if [[ -x "$SCRIPT_DIR/sw-reaper.sh" ]] && [[ -n "${TMUX:-}" ]]; then
+    if [[ -x "$SCRIPT_DIR/sw" ]] && [[ -n "${TMUX:-}" ]]; then
         local reaper_output
-        reaper_output=$(bash "$SCRIPT_DIR/sw-reaper.sh" --once 2>/dev/null) || true
+        reaper_output=$("$SCRIPT_DIR/sw" reaper 2>/dev/null) || true
         local reaped_count=0
         reaped_count=$(echo "$reaper_output" | grep -c "Reaped" 2>/dev/null || true)
         if [[ "${reaped_count:-0}" -gt 0 ]]; then

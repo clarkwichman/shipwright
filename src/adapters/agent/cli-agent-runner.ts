@@ -1,0 +1,204 @@
+import { z } from "zod";
+import { extractClaudeOutput } from "../../contexts/delivery";
+import type {
+  AgentFailure,
+  AgentRunner,
+  DecideRequest,
+  Decision,
+  ProcessResult,
+  ProcessRunner,
+  TaskOutcome,
+  TaskSpec,
+} from "../../shared/kernel/ports";
+import { err, ok, type Result } from "../../shared/kernel/result";
+import { runOrFail } from "../process/run-or-fail";
+import { ZERO_USAGE } from "./agent-failure";
+import { gitIdentityEnv } from "./agent-git-identity";
+import {
+  AGENT_DENIED_TOOLS,
+  AGENT_SETTINGS,
+  sandboxFor,
+  scopeAllowedTools,
+} from "./agent-permissions";
+import { type AgentEnv, agentEnv } from "./agent-sdk-runner";
+import { wrapInSrt } from "./srt-sandbox";
+import { wrapUntrusted } from "./untrusted";
+
+const DEFAULT_TIMEOUT_MS = 600_000;
+
+interface CliInvokeReq {
+  readonly prompt: string;
+  readonly cwd?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly maxTurns?: number;
+  readonly maxBudgetUsd?: number;
+  readonly jsonSchema?: string;
+  readonly resumeSessionId?: string;
+  readonly allowedTools: readonly string[];
+  readonly disallowedTools: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+export interface CliAgentOptions {
+  /** Runs the whole CLI process under `srt`, not only its Bash commands. */
+  readonly srt?: boolean;
+  readonly platform?: NodeJS.Platform;
+}
+
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/**
+ * Invokes the `claude` CLI via `ProcessRunner` with F9-filtered `agentEnv()`, `dontAsk`
+ * permission mode, user-only `--setting-sources` (#8581), `--strict-mcp-config`, and budget caps.
+ * `--settings` carries the agent policy, hooks off and the Bash sandbox included, above user settings.
+ * Uses `--flag=value` for variadic/budget flags and `--` before the prompt so Commander never
+ * swallows the prompt.
+ */
+export class CliAgentRunner implements AgentRunner {
+  private readonly env: AgentEnv;
+  private readonly nested: boolean;
+
+  constructor(
+    private readonly runner: ProcessRunner,
+    parentEnv: Readonly<Record<string, string | undefined>>,
+    private readonly opts: CliAgentOptions = {},
+  ) {
+    this.env = agentEnv(parentEnv);
+    // macOS cannot start a sandbox inside another; there srt alone holds the agent's Bash commands.
+    this.nested = !(opts.srt && (opts.platform ?? process.platform) === "darwin");
+  }
+
+  private settingsFor(allowedTools: readonly string[]): string {
+    // What a call may use comes from its own --allowedTools, so the policy's allow list is left out:
+    // it would hand a read-only call Edit and Bash.
+    const { allow: _allow, ...permissions } = AGENT_SETTINGS.permissions ?? {};
+    const sandbox = this.nested ? sandboxFor(allowedTools) : { enabled: false };
+    return JSON.stringify({ ...AGENT_SETTINGS, permissions, sandbox });
+  }
+
+  async decide<T>(req: DecideRequest<T>): Promise<Result<Decision<T>, AgentFailure>> {
+    let jsonSchema: string | undefined;
+    try {
+      jsonSchema = JSON.stringify(z.toJSONSchema(req.schema));
+    } catch {
+      jsonSchema = undefined;
+    }
+    const prompt = `${req.instructions}\n\n${wrapUntrusted(req.data)}`;
+    const res = await this.invoke({
+      prompt,
+      model: req.model,
+      effort: req.effort,
+      maxTurns: 3,
+      maxBudgetUsd: req.maxBudgetUsd,
+      jsonSchema,
+      allowedTools: [],
+      disallowedTools: [...AGENT_DENIED_TOOLS, "Edit", "Write", "NotebookEdit", "Bash"],
+      timeoutMs: req.timeoutMs,
+    });
+    if (!res.ok) return res;
+    try {
+      const parsed = req.schema.parse(JSON.parse(res.value.summary));
+      return ok({ value: parsed, usage: res.value.usage });
+    } catch (cause) {
+      return err({
+        kind: "schema",
+        message: `invalid structured output: ${String(cause)}`,
+        usage: res.value.usage,
+      });
+    }
+  }
+
+  async runTask(spec: TaskSpec): Promise<Result<TaskOutcome, AgentFailure>> {
+    const prompt = spec.data ? `${spec.prompt}\n\n${wrapUntrusted(spec.data)}` : spec.prompt;
+    const allowed = scopeAllowedTools(spec.allowedTools);
+    const disallowed = [
+      ...AGENT_DENIED_TOOLS,
+      ...(spec.allowedTools.length === 0 ? ["Edit", "Write", "NotebookEdit"] : []),
+    ];
+    return this.invoke({
+      prompt,
+      cwd: spec.cwd,
+      model: spec.model,
+      effort: spec.effort,
+      maxTurns: spec.maxTurns,
+      maxBudgetUsd: spec.maxBudgetUsd,
+      resumeSessionId: spec.resumeSessionId,
+      allowedTools: allowed,
+      disallowedTools: disallowed,
+      timeoutMs: spec.timeoutMs,
+    });
+  }
+
+  private buildArgv(req: CliInvokeReq): string[] {
+    const argv = [
+      "claude",
+      "--print",
+      "--output-format=json",
+      "--permission-mode",
+      "dontAsk",
+      "--setting-sources",
+      "user",
+      "--strict-mcp-config",
+      `--settings=${this.settingsFor(req.allowedTools)}`,
+    ];
+    if (req.resumeSessionId && SAFE_SESSION_ID_RE.test(req.resumeSessionId)) {
+      argv.push("--resume", req.resumeSessionId);
+    }
+    if (req.model) argv.push("--model", req.model);
+    if (req.effort) argv.push("--effort", req.effort);
+    if (req.maxTurns !== undefined) argv.push("--max-turns", String(req.maxTurns));
+    if (req.maxBudgetUsd !== undefined && req.maxBudgetUsd > 0) {
+      argv.push(`--max-budget-usd=${req.maxBudgetUsd}`);
+    }
+    if (req.jsonSchema) argv.push(`--json-schema=${req.jsonSchema}`);
+    if (req.allowedTools.length > 0) argv.push(`--allowedTools=${req.allowedTools.join(",")}`);
+    if (req.disallowedTools.length > 0) {
+      argv.push(`--disallowedTools=${req.disallowedTools.join(",")}`);
+    }
+    argv.push("--", req.prompt);
+    return argv;
+  }
+
+  private async run(req: CliInvokeReq): Promise<ProcessResult> {
+    const argv = this.buildArgv(req);
+    const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const at = req.cwd ? { cwd: req.cwd } : {};
+    const env = req.allowedTools.includes("Bash")
+      ? { ...this.env, ...(await gitIdentityEnv(this.runner, this.env, req.cwd)) }
+      : this.env;
+    if (!this.opts.srt) return runOrFail(this.runner, { argv, ...at, env, timeoutMs });
+    const { dispose, ...boxed } = wrapInSrt(argv, env, req.cwd);
+    try {
+      return await runOrFail(this.runner, { ...boxed, ...at, timeoutMs });
+    } finally {
+      dispose();
+    }
+  }
+
+  private async invoke(req: CliInvokeReq): Promise<Result<TaskOutcome, AgentFailure>> {
+    const out = await this.run(req);
+    if (out.timedOut) {
+      return err({ kind: "timeout", message: "claude CLI timed out", usage: ZERO_USAGE });
+    }
+    const extracted = extractClaudeOutput(out.stdout);
+    const usage = {
+      inputTokens: extracted.inputTokens,
+      outputTokens: extracted.outputTokens,
+      costUsd: extracted.costUsd,
+      durationMs: 0,
+    };
+    const sessionId = extracted.sessionId ?? "";
+    if (out.exitCode !== 0 && !out.stdout.trim()) {
+      return err({
+        kind: "execution",
+        message: (out.stderr || `claude exited with ${out.exitCode}`).trim(),
+        usage,
+        ...(sessionId ? { sessionId } : {}),
+      });
+    }
+    const { denied } = extracted;
+    const more = denied?.length ? { denied } : {};
+    return ok({ summary: extracted.text, usage, turns: 1, sessionId, ...more });
+  }
+}

@@ -11,7 +11,7 @@ sw_test_isolate
 source "${SCRIPT_DIR}/lib/helpers.sh"
 source "${SCRIPT_DIR}/lib/intent-analysis.sh"
 
-VERSION="4.1.0"
+VERSION="18.0.0"
 
 # ─── Test Counters ──────────────────────────────────────────────
 TESTS_PASSED=0
@@ -439,7 +439,14 @@ main() {
     echo "╚════════════════════════════════════════════════════════════╝"
     echo ""
 
-    [[ "$TESTS_FAILED" -eq 0 ]] && exit 0 || exit 1
+    local total_tests=$((TESTS_PASSED + TESTS_FAILED))
+    if [[ "$TESTS_FAILED" -eq 0 ]]; then
+        echo "  All ${total_tests} tests passed"
+        exit 0
+    else
+        echo "  ${TESTS_FAILED} of ${total_tests} tests failed"
+        exit 1
+    fi
 }
 
 main "$@"

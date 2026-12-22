@@ -5,7 +5,7 @@
 # ╚═══════════════════════════════════════════════════════════════════════════╝
 set -euo pipefail
 
-VERSION="4.1.0"
+VERSION="18.0.0"
 
 # Resolve symlinks (required for npm global install where bin/ symlinks to node_modules/)
 SOURCE="${BASH_SOURCE[0]}"
@@ -18,11 +18,16 @@ SCRIPT_DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
 
 # Route a command to the TypeScript CLI (strangler migration; see docs/plans/port/progress.json).
 run_ts() {
-    command -v bun >/dev/null 2>&1 || {
-        echo "✗ shipwright: '$1' now requires Bun (https://bun.sh)" >&2
-        exit 1
-    }
-    exec bun "$SCRIPT_DIR/../src/cli.ts" "$@"
+    command -v bun >/dev/null 2>&1 || { echo "✗ shipwright: '$1' now requires Bun (https://bun.sh)" >&2; exit 1; }
+    local entry="$SCRIPT_DIR/../src/cli.ts"
+    [[ -f "$SCRIPT_DIR/../dist/cli.js" && ! -d "$SCRIPT_DIR/../node_modules" ]] && entry="$SCRIPT_DIR/../dist/cli.js"
+    exec bun "$entry" "$@"
+}
+
+# Print a retirement notice pointing to the spec §7.5 replacement and exit non-zero.
+retired_command() {
+    echo "✗ shipwright: '$1' was retired (spec §7.5). Use: $2" >&2
+    exit 1
 }
 
 # ─── Colors (matches Seth's tmux theme) ─────────────────────────────────────
@@ -100,58 +105,52 @@ show_help() {
     echo ""
     echo -e "${BOLD}USAGE${RESET}"
     echo -e "  ${CYAN}shipwright${RESET} <command> [options]    ${DIM}(alias: sw)${RESET}"
+    echo -e "  ${CYAN}shipwright capabilities${RESET} [--domain <ctx>] [--mcp] [--json]  ${DIM}(agent catalog)${RESET}"
     echo ""
     echo -e "${BOLD}GETTING STARTED${RESET}"
-    echo -e "  ${CYAN}init${RESET}                  One-command setup — tmux, CLI, templates, hooks"
-    echo -e "  ${CYAN}setup${RESET}                 Guided interactive setup"
-    echo -e "  ${CYAN}doctor${RESET}                Validate your setup and check for issues"
+    echo -e "  ${CYAN}demo${RESET}                  22-stage live zero-API-key verification showcase"
+    echo -e "  ${CYAN}init${RESET}                  One-command setup — repo config, hooks, templates"
+    echo -e "  ${CYAN}doctor${RESET}                Validate runtime, git, bun, Z3, and gh prerequisites"
     echo ""
-    echo -e "${BOLD}EVERYDAY COMMANDS${RESET}"
-    echo -e "  ${CYAN}session${RESET} [name]         Create a tmux window for a Claude agent team"
-    echo -e "  ${CYAN}loop${RESET} \"goal\" [opts]     Continuous agent loop — run until goal achieved"
-    echo -e "  ${CYAN}pipeline${RESET} <cmd>          Full delivery pipeline — issue to merged PR"
-    echo -e "  ${CYAN}daemon${RESET} <cmd>            Issue watcher — auto-process GitHub issues"
-    echo -e "  ${CYAN}status${RESET} [--json]         Show running teams and agents"
-    echo -e "  ${CYAN}ps${RESET}                      Show agent processes"
-    echo -e "  ${CYAN}logs${RESET} [team] [opts]      View and search agent pane logs"
-    echo -e "  ${CYAN}prep${RESET} [options]           Generate .claude/ configs for any repo"
+    echo -e "${BOLD}DELIVERY & AUTONOMY${RESET}"
+    echo -e "  ${CYAN}pipeline${RESET} <cmd>        Full 17-stage autonomous issue-to-PR pipeline"
+    echo -e "  ${CYAN}loop${RESET} \"goal\" [opts]    Bounded self-healing build/test agent loop"
+    echo -e "  ${CYAN}steward${RESET} <cmd>         Watch PR checks, fix CI, answer reviews, squash-merge"
+    echo -e "  ${CYAN}daemon${RESET} <cmd>          Autonomous GitHub issue watcher & worker pool"
+    echo -e "  ${CYAN}campaign${RESET} <cmd>        Conflict-free multi-PR SWE-EVO release waves"
+    echo -e "  ${CYAN}canary${RESET} <cmd>          Progressive canary SLO verification & rollback"
     echo ""
-    echo -e "${BOLD}COMMAND GROUPS${RESET}  ${DIM}(use: shipwright <group> help)${RESET}"
-    echo -e "  ${CYAN}agent${RESET}     ${DIM}recruit, swarm, standup, guild, oversight${RESET}"
-    echo -e "  ${CYAN}quality${RESET}   ${DIM}code-review, security-audit, testgen, hygiene${RESET}"
-    echo -e "  ${CYAN}observe${RESET}   ${DIM}vitals, dora, retro, stream, activity, replay${RESET}"
-    echo -e "  ${CYAN}release${RESET}   ${DIM}release, release-manager, changelog, deploy${RESET}"
-    echo -e "  ${CYAN}intel${RESET}     ${DIM}predict, intelligence, strategic, optimize${RESET}"
+    echo -e "${BOLD}FORMAL VERIFICATION, QUALITY & GOVERNANCE${RESET}"
+    echo -e "  ${CYAN}pcc${RESET} <cmd>             8-gate Proof-Carrying Change merge kernel (<250 LOC)"
+    echo -e "  ${CYAN}prove${RESET} <cmd>           Live Z3 SMT-LIB2 & Rattle formal theorems"
+    echo -e "  ${CYAN}spec${RESET} <cmd>            SGVR clarity, milestones, Z3 diff & faithfulness"
+    echo -e "  ${CYAN}fuzz${RESET} <cmd>            SWE-Fuzz coverage-guided differential fuzzer"
+    echo -e "  ${CYAN}guard${RESET} <cmd>           Synthesize & Z3-prove bypass-free TS runtime guards"
+    echo -e "  ${CYAN}boundary${RESET} <cmd>        5-layer PASAC containment & safe-exit verifier"
+    echo -e "  ${CYAN}satisfix${RESET} / ${CYAN}redteam${RESET}    Anti-cheating diff audit & adversarial PoC scanner"
     echo ""
-    echo -e "${BOLD}OPERATIONS${RESET}"
-    echo -e "  ${CYAN}fleet${RESET} <cmd>            Multi-repo orchestration"
-    echo -e "  ${CYAN}fix${RESET} \"goal\" [opts]      Bulk fix across multiple repos"
-    echo -e "  ${CYAN}dashboard${RESET} <cmd>         Real-time WebSocket dashboard"
-    echo -e "  ${CYAN}cost${RESET} <cmd>              Token usage, budgets, model routing"
-    echo -e "  ${CYAN}memory${RESET} <cmd>            Persistent learning from pipeline runs"
+    echo -e "${BOLD}INTELLIGENCE, LEARNING & OBSERVABILITY${RESET}"
+    echo -e "  ${CYAN}model-route${RESET} <cmd>     Multi-model ROI routing & AlphaEvolve selection"
+    echo -e "  ${CYAN}harness${RESET} <cmd>         HarnessTax token/latency overhead audit & pruner"
+    echo -e "  ${CYAN}memory${RESET} <cmd>          Code-invalidated ExpGraph memory & lesson recall"
+    echo -e "  ${CYAN}trace${RESET} <cmd>           Counterfactual multi-agent blame & ToM-SWE taste"
+    echo -e "  ${CYAN}dashboard${RESET} / ${CYAN}dora${RESET}      Control Plane Studio UI, 5 DORA & DX Core 4 KPIs"
+    echo -e "  ${CYAN}status${RESET} / ${CYAN}vitals${RESET} / ${CYAN}roi${RESET} Fleet snapshot, health score & cost-per-PR ROI"
     echo ""
-    echo -e "${BOLD}INTEGRATIONS${RESET}"
-    echo -e "  ${CYAN}github${RESET}                 Repo context, security, blame"
-    echo -e "  ${CYAN}jira${RESET} <cmd>              Bidirectional Jira sync"
-    echo -e "  ${CYAN}linear${RESET} <cmd>            Bidirectional Linear sync"
-    echo -e "  ${CYAN}ci${RESET} <cmd>                CI/CD workflow generation"
+    echo -e "${BOLD}AGENT INTEROP & PLATFORM${RESET}"
+    echo -e "  ${CYAN}mcp-server${RESET}            Serve 21 governed DDD tools over MCP JSON-RPC 2.0"
+    echo -e "  ${CYAN}a2a${RESET} / ${CYAN}agent-card${RESET}      Agent-to-Agent (A2A v1.0) server & capability card"
+    echo -e "  ${CYAN}capabilities${RESET}          Normalized 11-context DDD catalog (--json / --mcp)"
+    echo -e "  ${CYAN}gates${RESET} / ${CYAN}breaker${RESET}       Fail-closed safety gates & circuit breaker control"
     echo ""
-    echo -e "${BOLD}MAINTENANCE${RESET}"
-    echo -e "  ${CYAN}cleanup${RESET} [--force]       Clean up orphaned sessions"
-    echo -e "  ${CYAN}upgrade${RESET} [--apply]       Check for and apply updates"
-    echo -e "  ${CYAN}templates${RESET} [list|show]   Manage team composition templates"
-    echo -e "  ${CYAN}version${RESET}                 Show/bump/check version"
+    echo -e "${BOLD}DDD COMMAND GROUPS${RESET}  ${DIM}(use: shipwright <group> help)${RESET}"
+    echo -e "  ${CYAN}quality${RESET}   ${DIM}pcc, prove, fuzz, satisfix, redteam, mutate, verify, eval, bench${RESET}"
+    echo -e "  ${CYAN}observe${RESET}   ${DIM}status, vitals, dora, roi, trace, otel, logs, dashboard${RESET}"
+    echo -e "  ${CYAN}intel${RESET}     ${DIM}model-route, harness, cost, predict, decide, escalate, strategic${RESET}"
+    echo -e "  ${CYAN}release${RESET}   ${DIM}release, changelog, deploy, canary, campaign${RESET}"
+    echo -e "  ${CYAN}agent${RESET}     ${DIM}recruit, session, oversight, mcp-server, a2a${RESET}"
     echo ""
-    echo -e "${BOLD}QUICK START${RESET}"
-    echo -e "  ${DIM}shipwright loop \"Build auth\" --test-cmd \"npm test\"${RESET}"
-    echo -e "  ${DIM}shipwright pipeline start --issue 123${RESET}"
-    echo -e "  ${DIM}shipwright daemon start --detach${RESET}"
-    echo ""
-    echo -e "${BOLD}TMUX KEYBINDINGS${RESET}"
-    echo -e "  ${PURPLE}prefix + T${RESET}           Launch a team session"
-    echo -e "  ${PURPLE}prefix + Ctrl-t${RESET}      Show team dashboard"
-    echo ""
-    echo -e "${DIM}Run ${RESET}${CYAN}shipwright help --all${RESET}${DIM} for the full command list (80+ commands)${RESET}"
+    echo -e "${DIM}Run ${RESET}${CYAN}shipwright capabilities --json${RESET}${DIM} for the machine-readable DDD catalog${RESET}"
     echo -e "${DIM}Docs: $(_sw_docs_url)  |  GitHub: $(_sw_github_url)${RESET}"
 }
 
@@ -187,13 +186,13 @@ route_agent() {
     local subcmd="${1:-help}"
     shift 2>/dev/null || true
     case "$subcmd" in
-        recruit)      exec "$SCRIPT_DIR/sw-recruit.sh" "$@" ;;
-        swarm)        exec "$SCRIPT_DIR/sw-swarm.sh" "$@" ;;
-        standup)      exec "$SCRIPT_DIR/sw-standup.sh" "$@" ;;
-        guild)        exec "$SCRIPT_DIR/sw-guild.sh" "$@" ;;
-        oversight)    exec "$SCRIPT_DIR/sw-oversight.sh" "$@" ;;
-        help)         echo "Usage: shipwright agent {recruit|swarm|standup|guild|oversight}"; exit 0 ;;
-        *)            echo "Unknown agent subcommand: $subcmd"; echo "Usage: shipwright agent {recruit|swarm|standup|guild|oversight}"; exit 1 ;;
+        recruit)      run_ts recruit "$@" ;;
+        swarm)        retired_command "swarm" "SDK subagents via shipwright pipeline" ;;
+        standup)      retired_command "standup" "shipwright status / shipwright vitals" ;;
+        guild)        retired_command "guild" "SDK subagents via shipwright pipeline" ;;
+        oversight)    run_ts oversight "$@" ;;
+        help)         echo "Usage: shipwright agent {recruit|oversight}"; exit 0 ;;
+        *)            echo "Unknown agent subcommand: $subcmd"; echo "Usage: shipwright agent {recruit|oversight}"; exit 1 ;;
     esac
 }
 
@@ -201,13 +200,22 @@ route_quality() {
     local subcmd="${1:-help}"
     shift 2>/dev/null || true
     case "$subcmd" in
-        code-review)      exec "$SCRIPT_DIR/sw-code-review.sh" "$@" ;;
-        security-audit|audit) exec "$SCRIPT_DIR/sw-security-audit.sh" "$@" ;;
-        testgen)          exec "$SCRIPT_DIR/sw-testgen.sh" "$@" ;;
-        hygiene)          exec "$SCRIPT_DIR/sw-hygiene.sh" "$@" ;;
-        validate|gate)    exec "$SCRIPT_DIR/sw-quality.sh" "$@" ;;
-        help)             echo "Usage: shipwright quality {code-review|security-audit|testgen|hygiene|validate}"; exit 0 ;;
-        *)                echo "Unknown quality subcommand: $subcmd"; echo "Usage: shipwright quality {code-review|security-audit|testgen|hygiene|validate}"; exit 1 ;;
+        code-review)          retired_command "code-review" "shipwright evaluate" ;;
+        security-audit|audit) retired_command "security-audit" "shipwright evaluate" ;;
+        validate|gate)        retired_command "validate" "shipwright verify / shipwright eval" ;;
+        pcc)                  run_ts pcc "$@" ;;
+        prove)                run_ts prove "$@" ;;
+        fuzz)                 run_ts fuzz "$@" ;;
+        satisfix)             run_ts satisfix "$@" ;;
+        redteam)              run_ts redteam "$@" ;;
+        mutate)               run_ts mutate "$@" ;;
+        verify)               run_ts verify "$@" ;;
+        eval)                 run_ts eval "$@" ;;
+        bench)                run_ts bench "$@" ;;
+        testgen)              run_ts testgen "$@" ;;
+        hygiene)              run_ts hygiene "$@" ;;
+        help)                 echo "Usage: shipwright quality {pcc|prove|fuzz|satisfix|redteam|mutate|verify|eval|bench|testgen|hygiene}"; exit 0 ;;
+        *)                    echo "Unknown quality subcommand: $subcmd"; echo "Usage: shipwright quality {pcc|prove|fuzz|satisfix|redteam|mutate|verify|eval|bench|testgen|hygiene}"; exit 1 ;;
     esac
 }
 
@@ -215,15 +223,20 @@ route_observe() {
     local subcmd="${1:-help}"
     shift 2>/dev/null || true
     case "$subcmd" in
-        vitals)       exec "$SCRIPT_DIR/sw-pipeline-vitals.sh" "$@" ;;
-        dora)         exec "$SCRIPT_DIR/sw-dora.sh" "$@" ;;
-        retro)        exec "$SCRIPT_DIR/sw-retro.sh" "$@" ;;
-        stream)       exec "$SCRIPT_DIR/sw-stream.sh" "$@" ;;
-        activity)     exec "$SCRIPT_DIR/sw-activity.sh" "$@" ;;
-        replay)       exec "$SCRIPT_DIR/sw-replay.sh" "$@" ;;
-        status)       exec "$SCRIPT_DIR/sw-status.sh" "$@" ;;
-        help)         echo "Usage: shipwright observe {vitals|dora|retro|stream|activity|replay|status}"; exit 0 ;;
-        *)            echo "Unknown observe subcommand: $subcmd"; echo "Usage: shipwright observe {vitals|dora|retro|stream|activity|replay|status}"; exit 1 ;;
+        vitals)       run_ts vitals "$@" ;;
+        dora)         run_ts dora "$@" ;;
+        retro)        run_ts retro "$@" ;;
+        stream)       run_ts stream "$@" ;;
+        activity)     run_ts activity "$@" ;;
+        replay)       run_ts replay "$@" ;;
+        status)       run_ts status "$@" ;;
+        roi)          run_ts roi "$@" ;;
+        trace)        run_ts trace "$@" ;;
+        otel)         run_ts otel "$@" ;;
+        logs)         run_ts logs "$@" ;;
+        dashboard)    run_ts dashboard "$@" ;;
+        help)         echo "Usage: shipwright observe {status|vitals|dora|roi|trace|otel|logs|dashboard|activity|stream|replay|retro}"; exit 0 ;;
+        *)            echo "Unknown observe subcommand: $subcmd"; echo "Usage: shipwright observe {status|vitals|dora|roi|trace|otel|logs|dashboard|activity|stream|replay|retro}"; exit 1 ;;
     esac
 }
 
@@ -231,13 +244,15 @@ route_release() {
     local subcmd="${1:-}"
     shift 2>/dev/null || true
     case "$subcmd" in
-        release-manager)  exec "$SCRIPT_DIR/sw-release-manager.sh" "$@" ;;
-        changelog)        exec "$SCRIPT_DIR/sw-changelog.sh" "$@" ;;
-        deploy|deploys)   exec "$SCRIPT_DIR/sw-github-deploy.sh" "$@" ;;
+        release-manager)  retired_command "release-manager" "shipwright release / shipwright version" ;;
+        changelog)        run_ts changelog "$@" ;;
+        canary)           run_ts canary "$@" ;;
+        campaign)         run_ts campaign "$@" ;;
+        deploy|deploys)   run_ts deploy "$@" ;;
         build)            exec "$SCRIPT_DIR/build-release.sh" "$@" ;;
-        help)             echo "Usage: shipwright release [release-manager|changelog|deploy|build]"; exit 0 ;;
-        ""|release)       exec "$SCRIPT_DIR/sw-release.sh" "$@" ;;
-        *)                echo "Unknown release subcommand: $subcmd"; echo "Usage: shipwright release [release-manager|changelog|deploy|build]"; exit 1 ;;
+        help)             echo "Usage: shipwright release [changelog|deploy|canary|campaign|build]"; exit 0 ;;
+        ""|release)       run_ts release "$@" ;;
+        *)                echo "Unknown release subcommand: $subcmd"; echo "Usage: shipwright release [changelog|deploy|canary|campaign|build]"; exit 1 ;;
     esac
 }
 
@@ -245,13 +260,18 @@ route_intel() {
     local subcmd="${1:-}"
     shift 2>/dev/null || true
     case "$subcmd" in
-        predict)      exec "$SCRIPT_DIR/sw-predictive.sh" "$@" ;;
-        intelligence) exec "$SCRIPT_DIR/sw-intelligence.sh" "$@" ;;
-        strategic)    exec "$SCRIPT_DIR/sw-strategic.sh" "$@" ;;
-        optimize)     exec "$SCRIPT_DIR/sw-self-optimize.sh" "$@" ;;
-        help)         echo "Usage: shipwright intel {predict|intelligence|strategic|optimize}"; exit 0 ;;
-        "")           exec "$SCRIPT_DIR/sw-intelligence.sh" "$@" ;;
-        *)            echo "Unknown intel subcommand: $subcmd"; echo "Usage: shipwright intel {predict|intelligence|strategic|optimize}"; exit 1 ;;
+        predict)      run_ts predict "$@" ;;
+        intelligence) run_ts intelligence "$@" ;;
+        strategic)    run_ts strategic "$@" ;;
+        optimize)     run_ts optimize "$@" ;;
+        model-route|route) run_ts model-route "$@" ;;
+        harness)      run_ts harness "$@" ;;
+        cost)         run_ts cost "$@" ;;
+        decide)       run_ts decide "$@" ;;
+        escalate)     run_ts escalate "$@" ;;
+        help)         echo "Usage: shipwright intel {model-route|harness|cost|predict|decide|escalate|strategic|optimize|intelligence}"; exit 0 ;;
+        "")           run_ts intelligence "$@" ;;
+        *)            echo "Unknown intel subcommand: $subcmd"; echo "Usage: shipwright intel {model-route|harness|cost|predict|decide|escalate|strategic|optimize|intelligence}"; exit 1 ;;
     esac
 }
 
@@ -273,15 +293,12 @@ show_welcome() {
 
 main() {
     local cmd="${1:-help}"
-
     # Special case: if no arguments and .claude/ doesn't exist, show welcome
     if [[ "$#" -eq 0 && ! -d ".claude" && ! -d "$(pwd)/.claude" ]]; then
         show_welcome
         return 0
     fi
-
     shift 2>/dev/null || true
-
     # shellcheck disable=SC2221,SC2222
     case "$cmd" in
         # Command groups
@@ -290,396 +307,169 @@ main() {
         observe)        route_observe "$@" ;;
         release)        route_release "$@" ;;
         intel)          route_intel "$@" ;;
-
-        session)
-            check_tmux
-            check_in_tmux
-            exec "$SCRIPT_DIR/sw-session.sh" "$@"
-            ;;
-        status)
-            check_tmux
-            exec "$SCRIPT_DIR/sw-status.sh" "$@"
-            ;;
-        mission-control|mc)
-            exec "$SCRIPT_DIR/sw-mission-control.sh" "$@"
-            ;;
-        ps)
-            check_tmux
-            exec "$SCRIPT_DIR/sw-ps.sh" "$@"
-            ;;
-        logs)
-            exec "$SCRIPT_DIR/sw-logs.sh" "$@"
-            ;;
-        activity)
-            exec "$SCRIPT_DIR/sw-activity.sh" "$@"
-            ;;
-        templates)
-            exec "$SCRIPT_DIR/sw-templates.sh" "$@"
-            ;;
-        doctor)
-            exec "$SCRIPT_DIR/sw-doctor.sh" "$@"
-            ;;
-        cleanup)
-            check_tmux
-            exec "$SCRIPT_DIR/sw-cleanup.sh" "$@"
-            ;;
-        reaper)
-            check_tmux
-            exec "$SCRIPT_DIR/sw-reaper.sh" "$@"
-            ;;
-        upgrade)
-            exec "$SCRIPT_DIR/sw-upgrade.sh" "$@"
-            ;;
-        loop)
-            exec "$SCRIPT_DIR/sw-loop.sh" "$@"
-            ;;
-        pipeline)
-            exec "$SCRIPT_DIR/sw-pipeline.sh" "$@"
-            ;;
-        worktree)
-            exec "$SCRIPT_DIR/sw-worktree.sh" "$@"
-            ;;
-        prep)
-            exec "$SCRIPT_DIR/sw-prep.sh" "$@"
-            ;;
-        hygiene)
-            exec "$SCRIPT_DIR/sw-hygiene.sh" "$@"
-            ;;
-        daemon)
-            exec "$SCRIPT_DIR/sw-daemon.sh" "$@"
-            ;;
-        autonomous|auto)
-            exec "$SCRIPT_DIR/sw-autonomous.sh" "$@"
-            ;;
-        memory)
-            exec "$SCRIPT_DIR/sw-memory.sh" "$@"
-            ;;
-        guild)
-            exec "$SCRIPT_DIR/sw-guild.sh" "$@"
-            ;;
-        instrument)
-            exec "$SCRIPT_DIR/sw-instrument.sh" "$@"
-            ;;
-        cost)
-            exec "$SCRIPT_DIR/sw-cost.sh" "$@"
-            ;;
-        adaptive)
-            exec "$SCRIPT_DIR/sw-adaptive.sh" "$@"
-            ;;
-        regression)
-            exec "$SCRIPT_DIR/sw-regression.sh" "$@"
-            ;;
-        incident)
-            exec "$SCRIPT_DIR/sw-incident.sh" "$@"
-            ;;
-        db)
-            exec "$SCRIPT_DIR/sw-db.sh" "$@"
-            ;;
-        deps)
-            exec "$SCRIPT_DIR/sw-deps.sh" "$@"
-            ;;
-        fleet)
-            exec "$SCRIPT_DIR/sw-fleet.sh" "$@"
-            ;;
-        fleet-viz)
-            exec "$SCRIPT_DIR/sw-fleet-viz.sh" "$@"
-            ;;
-        fix)
-            exec "$SCRIPT_DIR/sw-fix.sh" "$@"
-            ;;
-        init)
-            exec "$SCRIPT_DIR/sw-init.sh" "$@"
-            ;;
-        setup)
-            exec "$SCRIPT_DIR/sw-setup.sh" "$@"
-            ;;
-        dashboard|dash)
-            exec "$SCRIPT_DIR/sw-dashboard.sh" "$@"
-            ;;
-        public-dashboard|share)
-            exec "$SCRIPT_DIR/sw-public-dashboard.sh" "$@"
-            ;;
-        jira)
-            exec "$SCRIPT_DIR/sw-jira.sh" "$@"
-            ;;
-        linear)
-            exec "$SCRIPT_DIR/sw-linear.sh" "$@"
-            ;;
-        model)
-            exec "$SCRIPT_DIR/sw-model-router.sh" "$@"
-            ;;
-        tracker)
-            exec "$SCRIPT_DIR/sw-tracker.sh" "$@"
-            ;;
-        heartbeat)
-            exec "$SCRIPT_DIR/sw-heartbeat.sh" "$@"
-            ;;
-        standup)
-            exec "$SCRIPT_DIR/sw-standup.sh" "$@"
-            ;;
-        checkpoint)
-            exec "$SCRIPT_DIR/sw-checkpoint.sh" "$@"
-            ;;
-        stall-detector)
-            exec "$SCRIPT_DIR/sw-stall-detector.sh" "$@"
-            ;;
-        durable)
-            exec "$SCRIPT_DIR/sw-durable.sh" "$@"
-            ;;
-        webhook)
-            exec "$SCRIPT_DIR/sw-webhook.sh" "$@"
-            ;;
-        connect)
-            exec "$SCRIPT_DIR/sw-connect.sh" "$@"
-            ;;
-        remote)
-            exec "$SCRIPT_DIR/sw-remote.sh" "$@"
-            ;;
-        launchd)
-            exec "$SCRIPT_DIR/sw-launchd.sh" "$@"
-            ;;
-        auth)
-            exec "$SCRIPT_DIR/sw-auth.sh" "$@"
-            ;;
-        intelligence)
-            exec "$SCRIPT_DIR/sw-intelligence.sh" "$@"
-            ;;
-        optimize)
-            exec "$SCRIPT_DIR/sw-self-optimize.sh" "$@"
-            ;;
-        predict)
-            exec "$SCRIPT_DIR/sw-predictive.sh" "$@"
-            ;;
-        adversarial)
-            exec "$SCRIPT_DIR/sw-adversarial.sh" "$@"
-            ;;
-        simulation)
-            exec "$SCRIPT_DIR/sw-developer-simulation.sh" "$@"
-            ;;
-        strategic|strategy)
-            exec "$SCRIPT_DIR/sw-strategic.sh" "$@"
-            ;;
-        architecture)
-            exec "$SCRIPT_DIR/sw-architecture-enforcer.sh" "$@"
-            ;;
-        vitals)
-            exec "$SCRIPT_DIR/sw-pipeline-vitals.sh" "$@"
-            ;;
-        stream)
-            exec "$SCRIPT_DIR/sw-stream.sh" "$@"
-            ;;
-        docs)
-            exec "$SCRIPT_DIR/sw-docs.sh" "$@"
-            ;;
-        changelog)
-            exec "$SCRIPT_DIR/sw-changelog.sh" "$@"
-            ;;
-        docs-agent)
-            exec "$SCRIPT_DIR/sw-docs-agent.sh" "$@"
-            ;;
-        doc-fleet)
-            exec "$SCRIPT_DIR/sw-doc-fleet.sh" "$@"
-            ;;
-        release-manager|rm)
-            exec "$SCRIPT_DIR/sw-release-manager.sh" "$@"
-            ;;
-        replay)
-            exec "$SCRIPT_DIR/sw-replay.sh" "$@"
-            ;;
-        review-rerun|rr)
-            exec "$SCRIPT_DIR/sw-review-rerun.sh" "$@"
-            ;;
-        scale)
-            exec "$SCRIPT_DIR/sw-scale.sh" "$@"
-            ;;
-        swarm)
-            exec "$SCRIPT_DIR/sw-swarm.sh" "$@"
-            ;;
-        dora)
-            exec "$SCRIPT_DIR/sw-dora.sh" "$@"
-            ;;
-        retro)
-            exec "$SCRIPT_DIR/sw-retro.sh" "$@"
-            ;;
-        tmux)
-            exec "$SCRIPT_DIR/sw-tmux.sh" "$@"
-            ;;
-        tmux-pipeline)
-            exec "$SCRIPT_DIR/sw-tmux-pipeline.sh" "$@"
-            ;;
-        github|gh-context)
-            exec "$SCRIPT_DIR/sw-github-graphql.sh" "$@"
-            ;;
-        checks)
-            exec "$SCRIPT_DIR/sw-github-checks.sh" "$@"
-            ;;
-        ci)
-            exec "$SCRIPT_DIR/sw-ci.sh" "$@"
-            ;;
-        deploys|deployments)
-            exec "$SCRIPT_DIR/sw-github-deploy.sh" "$@"
-            ;;
-        github-app)
-            exec "$SCRIPT_DIR/sw-github-app.sh" "$@"
-            ;;
-        decompose)
-            exec "$SCRIPT_DIR/sw-decompose.sh" "$@"
-            ;;
-        discovery)
-            exec "$SCRIPT_DIR/sw-discovery.sh" "$@"
-            ;;
-        context)
-            exec "$SCRIPT_DIR/sw-context.sh" "$@"
-            ;;
-        trace)
-            exec "$SCRIPT_DIR/sw-trace.sh" "$@"
-            ;;
-        pr)
-            exec "$SCRIPT_DIR/sw-pr-lifecycle.sh" "$@"
-            ;;
-        widgets)
-            exec "$SCRIPT_DIR/sw-widgets.sh" "$@"
-            ;;
-        feedback)
-            exec "$SCRIPT_DIR/sw-feedback.sh" "$@"
-            ;;
-        eventbus)
-            exec "$SCRIPT_DIR/sw-eventbus.sh" "$@"
-            ;;
-        evidence|ev)
-            exec "$SCRIPT_DIR/sw-evidence.sh" "$@"
-            ;;
-        decide)
-            exec "$SCRIPT_DIR/sw-decide.sh" "$@"
-            ;;
-        otel)
-            exec "$SCRIPT_DIR/sw-otel.sh" "$@"
-            ;;
-        triage)
-            exec "$SCRIPT_DIR/sw-triage.sh" "$@"
-            ;;
-        pipeline-composer|composer)
-            exec "$SCRIPT_DIR/sw-pipeline-composer.sh" "$@"
-            ;;
-        oversight)
-            exec "$SCRIPT_DIR/sw-oversight.sh" "$@"
-            ;;
-        code-review)
-            exec "$SCRIPT_DIR/sw-code-review.sh" "$@"
-            ;;
-        pm)
-            exec "$SCRIPT_DIR/sw-pm.sh" "$@"
-            ;;
-        team-stages)
-            exec "$SCRIPT_DIR/sw-team-stages.sh" "$@"
-            ;;
-        ux)
-            exec "$SCRIPT_DIR/sw-ux.sh" "$@"
-            ;;
-        recruit)
-            exec "$SCRIPT_DIR/sw-recruit.sh" "$@"
-            ;;
-        testgen)
-            exec "$SCRIPT_DIR/sw-testgen.sh" "$@"
-            ;;
-        e2e)
-            exec "$SCRIPT_DIR/sw-e2e-orchestrator.sh" "$@"
-            ;;
-        security-audit|audit)
-            exec "$SCRIPT_DIR/sw-security-audit.sh" "$@"
-            ;;
-        help|--help|-h)
-            if [[ "${1:-}" == "--all" || "${1:-}" == "-a" ]]; then
-                show_help_all
-            else
-                show_help
-            fi
-            ;;
+        session) check_tmux; check_in_tmux; run_ts session "$@" ;;
+        status) check_tmux; run_ts status "$@" ;;
+        mission-control|mc) run_ts mission-control "$@" ;;
+        ps) run_ts ps "$@" ;;
+        logs) run_ts logs "$@" ;;
+        activity) run_ts activity "$@" ;;
+        templates) retired_command "templates" "structured pipeline templates & SDK subagents" ;;
+        doctor) run_ts doctor "$@" ;;
+        cleanup) run_ts cleanup "$@" ;;
+        reaper) run_ts reaper "$@" ;;
+        upgrade) run_ts upgrade "$@" ;;
+        loop) run_ts loop "$@" ;;
+        pipeline) run_ts pipeline "$@" ;;
+        worktree) run_ts worktree "$@" ;;
+        prep) run_ts prep "$@" ;;
+        hygiene) run_ts hygiene "$@" ;;
+        daemon) run_ts daemon "$@" ;;
+        autonomous|auto) retired_command "autonomous" "capped, deduped proposals and shipwright daemon" ;;
+        memory) run_ts memory "$@" ;;
+        guild) retired_command "guild" "SDK subagents via shipwright pipeline" ;;
+        instrument) run_ts instrument "$@" ;;
+        cost) run_ts cost "$@" ;;
+        adaptive) retired_command "adaptive" "shipwright route / delivery evals" ;;
+        regression) run_ts regression "$@" ;;
+        incident) retired_command "incident" "the circuit breaker incident issue (shipwright breaker)" ;;
+        db) run_ts db "$@" ;;
+        deps) retired_command "deps" "Renovate or Dependabot" ;;
+        fleet) run_ts fleet "$@" ;;
+        fleet-viz) retired_command "fleet-viz" "shipwright dashboard" ;;
+        fix) run_ts fix "$@" ;;
+        init) run_ts init "$@" ;;
+        setup) run_ts setup "$@" ;;
+        dashboard|dash) run_ts dashboard "$@" ;;
+        public-dashboard|share) run_ts public-dashboard "$@" ;;
+        jira) retired_command "jira" "native tracker agent integrations" ;;
+        linear) retired_command "linear" "native tracker agent integrations" ;;
+        model) run_ts route "$@" ;;
+        tracker) run_ts tracker "$@" ;;
+        heartbeat) run_ts heartbeat "$@" ;;
+        standup) retired_command "standup" "shipwright status / shipwright vitals" ;;
+        checkpoint) run_ts checkpoint "$@" ;;
+        stall-detector) run_ts stall-detector "$@" ;;
+        durable) retired_command "durable" "Durability RunJournal & WorkQueue" ;;
+        webhook) run_ts webhook "$@" ;;
+        connect) run_ts connect "$@" ;;
+        remote) run_ts remote "$@" ;;
+        launchd) run_ts launchd "$@" ;;
+        auth) run_ts auth "$@" ;;
+        intelligence) run_ts intelligence "$@" ;;
+        optimize) run_ts optimize "$@" ;;
+        predict) run_ts predict "$@" ;;
+        adversarial) retired_command "adversarial" "shipwright verify / shipwright eval" ;;
+        simulation) retired_command "simulation" "shipwright verify / shipwright eval" ;;
+        strategic|strategy) run_ts strategic "$@" ;;
+        architecture) run_ts architecture "$@" ;;
+        vitals) run_ts vitals "$@" ;;
+        stream) run_ts stream "$@" ;;
+        docs) run_ts docs "$@" ;;
+        changelog) run_ts changelog "$@" ;;
+        docs-agent) retired_command "docs-agent" "bun run docs:gen (generated references)" ;;
+        doc-fleet) retired_command "doc-fleet" "bun run docs:gen (generated references)" ;;
+        release-manager|rm) retired_command "release-manager" "shipwright release / shipwright version" ;;
+        replay) run_ts replay "$@" ;;
+        review-rerun|rr) run_ts review-rerun "$@" ;;
+        scale) retired_command "scale" "shipwright daemon (WorkQueue pool concurrency)" ;;
+        swarm) retired_command "swarm" "SDK subagents via shipwright pipeline" ;;
+        dora) run_ts dora "$@" ;;
+        retro) run_ts retro "$@" ;;
+        tmux) retired_command "tmux" "a tmux viewer of the journal (spec §7.5)" ;;
+        tmux-pipeline) retired_command "tmux-pipeline" "shipwright pipeline" ;;
+        github|gh-context) run_ts github "$@" ;;
+        checks) run_ts checks "$@" ;;
+        ci) run_ts ci "$@" ;;
+        deploys|deployments) run_ts deploy "$@" ;;
+        github-app) run_ts github-app "$@" ;;
+        decompose) run_ts decompose "$@" ;;
+        discovery) run_ts discovery "$@" ;;
+        context) run_ts context "$@" ;;
+        trace) run_ts trace "$@" ;;
+        pr) run_ts pr "$@" ;;
+        widgets) retired_command "widgets" "shipwright dashboard" ;;
+        feedback) run_ts feedback "$@" ;;
+        eventbus) retired_command "eventbus" "Durability RunJournal & Signals" ;;
+        evidence|ev) run_ts evidence "$@" ;;
+        decide) run_ts decide "$@" ;;
+        otel) run_ts otel "$@" ;;
+        triage) run_ts triage "$@" ;;
+        pipeline-composer|composer) run_ts pipeline-composer "$@" ;;
+        oversight) run_ts oversight "$@" ;;
+        code-review) retired_command "code-review" "shipwright evaluate" ;;
+        pm) run_ts pm "$@" ;;
+        team-stages) retired_command "team-stages" "shipwright pipeline (TaskDag & team planner)" ;;
+        ux) retired_command "ux" "shipwright dashboard" ;;
+        recruit) run_ts recruit "$@" ;;
+        testgen) run_ts testgen "$@" ;;
+        shadow) run_ts shadow "$@" ;;
+        pcc) run_ts pcc "$@" ;;
+        canary) run_ts canary "$@" ;;
+        e2e) retired_command "e2e" "shipwright evaluate / shipwright pipeline" ;;
+        security-audit|audit) retired_command "security-audit" "shipwright evaluate" ;;
+        help|--help|-h) [[ "${1:-}" == "--all" || "${1:-}" == "-a" ]] && show_help_all || show_help ;;
         version)
             case "${1:-show}" in
-                bump)
-                    shift
-                    if [[ -z "${1:-}" ]]; then
-                        error "Usage: shipwright version bump <x.y.z>"
-                        echo -e "  ${DIM}Example: shipwright version bump 2.3.0${RESET}"
-                        exit 1
-                    fi
-                    exec "$SCRIPT_DIR/update-version.sh" "$@"
-                    ;;
-                check)
-                    exec "$SCRIPT_DIR/check-version-consistency.sh" "$@"
-                    ;;
-                show|*)
-                    show_version
-                    ;;
-            esac
-            ;;
-        --version|-v)
-            show_version
-            ;;
-        hello)
-            run_ts hello "$@"
-            ;;
-        breaker)
-            run_ts breaker "$@"
-            ;;
-        pause)
-            run_ts pause "$@"
-            ;;
-        resume)
-            run_ts resume "$@"
-            ;;
-        paused)
-            run_ts paused "$@"
-            ;;
-        budget)
-            run_ts budget "$@"
-            ;;
-        intake)
-            run_ts intake "$@"
-            ;;
-        gates)
-            run_ts gates "$@"
-            ;;
-        failure)
-            run_ts failure "$@"
-            ;;
-        scorecard)
-            run_ts scorecard "$@"
-            ;;
-        eval)
-            run_ts eval "$@"
-            ;;
-        verify)
-            run_ts verify "$@"
-            ;;
-        governance|gov)
-            run_ts governance "$@"
-            ;;
-        tournament)
-            run_ts tournament "$@"
-            ;;
-        acceptance)
-            run_ts acceptance "$@"
-            ;;
-        repomodel|code)
-            run_ts repomodel "$@"
-            ;;
-        bench)
-            run_ts bench "$@"
-            ;;
-        route)
-            run_ts route "$@"
-            ;;
-        proof)
-            run_ts proof "$@"
-            ;;
-        *)
-            error "Unknown command: ${cmd}"
-            echo ""
-            show_help
-            exit 1
-            ;;
+                bump) shift; [[ -n "${1:-}" ]] || { error "Usage: shipwright version bump <x.y.z>"; exit 1; }; exec "$SCRIPT_DIR/update-version.sh" "$@" ;;
+                check) exec "$SCRIPT_DIR/check-version-consistency.sh" "$@" ;;
+                show|*) show_version ;;
+            esac ;;
+        --version|-v) show_version ;;
+        hello) run_ts hello "$@" ;;
+        breaker) run_ts breaker "$@" ;;
+        pause) run_ts pause "$@" ;;
+        resume) run_ts resume "$@" ;;
+        paused) run_ts paused "$@" ;;
+        budget) run_ts budget "$@" ;;
+        intake) run_ts intake "$@" ;;
+        gates) run_ts gates "$@" ;;
+        failure) run_ts failure "$@" ;;
+        scorecard) run_ts scorecard "$@" ;;
+        eval) run_ts eval "$@" ;;
+        verify) run_ts verify "$@" ;;
+        governance|gov) run_ts governance "$@" ;;
+        tournament) run_ts tournament "$@" ;;
+        acceptance) run_ts acceptance "$@" ;;
+        repomodel|code) run_ts repomodel "$@" ;;
+        bench) run_ts bench "$@" ;;
+        route) run_ts route "$@" ;;
+        proof) run_ts proof "$@" ;;
+        steward) run_ts steward "$@" ;;
+        env) run_ts env "$@" ;;
+        mutate) run_ts mutate "$@" ;;
+        spec-check) run_ts spec-check "$@" ;;
+        diff-verify) run_ts diff-verify "$@" ;;
+        roi) run_ts roi "$@" ;;
+        agent-card) run_ts agent-card "$@" ;;
+        trust) run_ts trust "$@" ;;
+        redteam) run_ts redteam "$@" ;;
+        evolve-harness) run_ts evolve-harness "$@" ;;
+        model-route) run_ts model-route "$@" ;;
+        mcp-server) run_ts mcp-server "$@" ;;
+        a2a) run_ts a2a "$@" ;;
+        lead|spec-sync) run_ts lead "$@" ;;
+        prove) run_ts prove "$@" ;;
+        sre) run_ts sre "$@" ;;
+        immune) run_ts immune "$@" ;;
+        merge-train) run_ts merge-train "$@" ;;
+        twin) run_ts twin "$@" ;;
+        guard) run_ts guard "$@" ;;
+        escalate) run_ts escalate "$@" ;;
+        self-play) run_ts self-play "$@" ;;
+        otel-compile) run_ts otel-compile "$@" ;;
+        demo) run_ts demo "$@" ;;
+        spec) run_ts spec "$@" ;;
+        satisfix) run_ts satisfix "$@" ;;
+        exception) run_ts exception "$@" ;;
+        boundary) run_ts boundary "$@" ;;
+        campaign) run_ts campaign "$@" ;;
+        fuzz) run_ts fuzz "$@" ;;
+        harness) run_ts harness "$@" ;;
+        capabilities|caps) run_ts capabilities "$@" ;;
+        progress) run_ts progress "$@" ;; ledger) run_ts ledger "$@" ;; rules) run_ts rules "$@" ;;
+        ops) run_ts ops "$@" ;; data) run_ts data "$@" ;; iac) run_ts iac "$@" ;; supply-chain) run_ts supply-chain "$@" ;; migrate) run_ts migrate "$@" ;; comply) run_ts comply "$@" ;;
+        protocol) run_ts protocol "$@" ;; zk) run_ts zk "$@" ;; runtime) run_ts runtime "$@" ;; contract) run_ts contract "$@" ;; mesh) run_ts mesh "$@" ;; enclave) run_ts enclave "$@" ;; compose) run_ts compose "$@" ;; chaos) run_ts chaos "$@" ;; autopilot) run_ts autopilot "$@" ;;
+        *) error "Unknown command: ${cmd}"; echo ""; show_help; exit 1 ;;
     esac
 }
 

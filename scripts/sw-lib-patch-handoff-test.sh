@@ -80,6 +80,12 @@ expect_ok "a small source change passes the judge" handoff_judge "$T/p1.patch"
 mkdir -p "$T/agent/.claude/loop-logs" && echo log > "$T/agent/.claude/loop-logs/x.log"
 handoff_export "$T/agent" "$BASE" "$T/trusted" "$T/p1b.patch"
 if grep -q '\.claude/' "$T/p1b.patch"; then assert_fail ".claude/ runtime state is never in the patch"; else assert_pass ".claude/ runtime state is never in the patch"; fi
+# Many projects ignore .claude/, and then `git add` refuses a pathspec that names it.
+printf '.claude/\n' > "$T/agent/.gitignore"
+expect_ok "exports from a repository that ignores .claude/" handoff_export "$T/agent" "$BASE" "$T/trusted" "$T/p1c.patch"
+if grep -q '\.claude/loop-logs' "$T/p1c.patch"; then assert_fail "and still leaves .claude/ out"; else assert_pass "and still leaves .claude/ out"; fi
+if grep -q 'src/new.txt' "$T/p1c.patch"; then assert_pass "and still holds the work"; else assert_fail "and still holds the work"; fi
+rm "$T/agent/.gitignore"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 print_test_section "handoff_export ignores everything in the agent's .git"
@@ -456,6 +462,24 @@ assert_contains "the loop's last stderr line is shown" "$shown" "loop: last line
 assert_eq "a line is shown once" "1" "$(printf '%s\n' "$shown" | grep -c 'sw-loop.sh:1042' || true)"
 assert_eq "a missing log adds nothing" "4" "$(printf '%s\n' "$shown" | grep -c 'loop: ' || true)"
 
+print_test_section "a failed loop surfaces Fatal CLI error at column 0 for auth classification (#8714)"
+printf '\033[31m✗\033[0m Fatal CLI error: Invalid API key · Please run /login\n✗ Fatal CLI error detected — aborting loop\n' > "$T/loop-auth.log"
+shown_auth=$(
+    error() { printf '✗ %s\n' "$*"; }
+    _PIPELINE_STAGES_BUILD_LOADED=""
+    source "$SCRIPT_DIR/lib/pipeline-stages-build.sh" 2>/dev/null
+    _build_loop_failure_lines "$T/loop-auth.log"
+)
+assert_contains "Fatal CLI error is emitted at col 0 without loop: prefix" "$shown_auth" "✗ Fatal CLI error: Invalid API key · Please run /login"
+mkdir -p "$T/logs"
+printf '%s\n' "$shown_auth" > "$T/logs/issue-8714.log"
+auth_cls=$(
+    LOG_DIR="$T/logs"
+    source "$SCRIPT_DIR/lib/daemon-failure.sh" 2>/dev/null
+    classify_failure 8714
+)
+assert_eq "surfaced build-stage auth failure classifies as auth_error (not retried)" "auth_error" "$auth_cls"
+
 
 print_test_section "a failed test stage shows the failing suites in the job log"
 printf '  ✓ a-test  1s\n  ✗ b-test  exit 1 0s\n\n━━━ b-test (FAIL:1) — last 25 lines ━━━\n    \033[31m✗\033[0m b broke\n\n  FAILING SUITES\n    b-test  FAIL:1\n' > "$T/test-results.log"
@@ -467,5 +491,62 @@ shown=$(
 assert_contains "the failing suite's section is shown" "$shown" "━━━ b-test (FAIL:1)"
 assert_contains "its failing line is shown without colour codes" "$shown" "    ✗ b broke"
 assert_eq "passing suites are left out" "0" "$(printf '%s\n' "$shown" | grep -c 'a-test' || true)"
+
+print_test_section "handoff_carry_over preserves pre-build.patch across retries (#8800)"
+_co_repo="$T/carry-over-repo"
+mkdir -p "$_co_repo"
+(
+    cd "$_co_repo"
+    git init -q -b main
+    git config user.email t@t.test && git config user.name t
+    echo "v1" > f.txt
+    git add f.txt && git commit -qm init
+    echo "v2" > f.txt
+)
+_co_base=$(git -C "$_co_repo" rev-parse HEAD)
+_co_agent1="$T/carry-over-agent1"
+_co_agent2="$T/carry-over-agent2"
+handoff_prepare "$_co_repo" "$_co_base" "$_co_agent1"
+_co_patch="$T/pre-build.patch"
+handoff_carry_over "$_co_repo" "$_co_base" "$_co_agent1" "$_co_patch"
+assert_eq "first carry_over captures edits into pre-build.patch" "yes" "$([[ -s "$_co_patch" ]] && echo yes || echo no)"
+assert_eq "first agent clone receives carried-over edit" "v2" "$(cat "$_co_agent1/f.txt")"
+_orig_patch_content=$(cat "$_co_patch")
+# Second call on clean checkout (retry) must NOT clobber non-empty pre-build.patch AND re-applies it to retry clone
+handoff_prepare "$_co_repo" "$_co_base" "$_co_agent2"
+handoff_carry_over "$_co_repo" "$_co_base" "$_co_agent2" "$_co_patch"
+assert_eq "retry carry_over preserves non-empty pre-build.patch" "$_orig_patch_content" "$(cat "$_co_patch")"
+assert_eq "retry agent clone still receives carried-over edit" "v2" "$(cat "$_co_agent2/f.txt")"
+
+print_test_section "build handoff clone cleaned up on failure paths (#8800)"
+_leak_tmp="$T/leak-tmpdir"
+mkdir -p "$_leak_tmp"
+_leak_proj="$T/leak-proj"
+mkdir -p "$_leak_proj"
+(
+    cd "$_leak_proj"
+    git init -q -b main
+    git config user.email t@t.test && git config user.name t
+    echo "base" > app.txt
+    git add app.txt && git commit -qm init
+)
+(
+    TMPDIR="$_leak_tmp"
+    PROJECT_ROOT="$_leak_proj"
+    ARTIFACTS_DIR="$T/leak-artifacts"
+    mkdir -p "$ARTIFACTS_DIR"
+    info() { :; }; success() { :; }; warn() { :; }; error() { :; }; emit_event() { :; }
+    _PIPELINE_STAGES_BUILD_LOADED=""
+    source "$SCRIPT_DIR/lib/pipeline-stages-build.sh" 2>/dev/null
+    _base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
+    _dir="$(mktemp -d "${TMPDIR}/sw-agent.XXXXXX")/repo"
+    handoff_prepare "$PROJECT_ROOT" "$_base" "$_dir"
+    # Trigger a judge refusal (protected .github/workflows file) — _build_handoff_return must clean up sw-agent.*
+    mkdir -p "$_dir/.github/workflows"
+    echo "on: push" > "$_dir/.github/workflows/evil.yml"
+    _build_handoff_return "$_dir" "$_base" || true
+)
+_leaked_clones=$(find "$_leak_tmp" -maxdepth 1 -name 'sw-agent.*' | wc -l | tr -d ' ')
+assert_eq "no sw-agent.* clone left in TMPDIR after failed loop (#8800)" "0" "$_leaked_clones"
 
 print_test_results

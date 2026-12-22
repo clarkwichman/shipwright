@@ -103,15 +103,21 @@ export const zIndex = {
 
 export const STAGES = [
   "intake",
+  "spec_generation",
   "plan",
   "design",
   "build",
   "test",
   "review",
+  "spec_verification",
   "compound_quality",
+  "audit",
+  "proof",
   "pr",
+  "steward",
   "merge",
   "deploy",
+  "validate",
   "monitor",
 ] as const;
 
@@ -119,15 +125,21 @@ export type StageName = (typeof STAGES)[number];
 
 export const STAGE_SHORT: Record<StageName, string> = {
   intake: "INT",
+  spec_generation: "SPC",
   plan: "PLN",
   design: "DSN",
   build: "BLD",
   test: "TST",
   review: "REV",
+  spec_verification: "VER",
   compound_quality: "QA",
+  audit: "AUD",
+  proof: "PRF",
   pr: "PR",
+  steward: "STW",
   merge: "MRG",
   deploy: "DPL",
+  validate: "VAL",
   monitor: "MON",
 };
 
@@ -143,20 +155,32 @@ export const STAGE_COLORS: string[] = [
   "c-green",
   "c-amber",
   "c-cyan",
+  "c-blue",
+  "c-purple",
+  "c-green",
+  "c-amber",
+  "c-cyan",
+  "c-blue",
 ];
 
 export const STAGE_HEX: Record<StageName, string> = {
   intake: "#00d4ff",
-  plan: "#0066ff",
-  design: "#7c3aed",
-  build: "#4ade80",
-  test: "#fbbf24",
-  review: "#00d4ff",
-  compound_quality: "#0066ff",
-  pr: "#7c3aed",
+  spec_generation: "#0066ff",
+  plan: "#7c3aed",
+  design: "#4ade80",
+  build: "#fbbf24",
+  test: "#00d4ff",
+  review: "#0066ff",
+  spec_verification: "#7c3aed",
+  compound_quality: "#4ade80",
+  audit: "#fbbf24",
+  proof: "#00d4ff",
+  pr: "#0066ff",
+  steward: "#7c3aed",
   merge: "#4ade80",
   deploy: "#fbbf24",
-  monitor: "#00d4ff",
+  validate: "#00d4ff",
+  monitor: "#0066ff",
 };
 
 // ── OKLCH token contract (spec section 5, T1) ────────────────────────────────
@@ -179,6 +203,7 @@ export const colourRoles = [
   "ok",
   "warn",
   "danger",
+  "dangerInk",
   "info",
 ] as const;
 
@@ -201,6 +226,7 @@ export const themes: Record<Theme, ThemeColours> = {
     ok: "oklch(0.82 0.16 150)",
     warn: "oklch(0.86 0.15 85)",
     danger: "oklch(0.7 0.19 20)",
+    dangerInk: "oklch(0.15 0.015 255)",
     info: "oklch(0.75 0.12 265)",
   },
   light: {
@@ -216,6 +242,7 @@ export const themes: Record<Theme, ThemeColours> = {
     ok: "oklch(0.5 0.14 150)",
     warn: "oklch(0.5 0.13 70)",
     danger: "oklch(0.52 0.19 25)",
+    dangerInk: "oklch(0.99 0 0)",
     info: "oklch(0.5 0.12 265)",
   },
 };

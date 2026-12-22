@@ -34,10 +34,10 @@ module.exports = {
     {
       name: "D2-services-are-the-bottom-layer",
       comment:
-        "D2: services/ and types/ never import routes/, middleware/ or server.ts. Pass what the service needs as parameters.",
+        "D2: services/ and types/ may only import services/ or types/ (never routes/, middleware/, server.ts, or an intermediate helper layer that could transitively reach them). Pass what the service needs as parameters.",
       severity: "error",
       from: { path: "^dashboard/(services|types)/" },
-      to: { path: "^dashboard/(routes|middleware|server\\.ts)" },
+      to: { path: "^dashboard/", pathNot: "^dashboard/(services|types)/" },
     },
     {
       name: "D2-middleware-not-routes",
@@ -53,11 +53,15 @@ module.exports = {
         "D3: routes/ never imports server.ts or another route. Move the shared piece into services/ or middleware/.",
       severity: "error",
       from: { path: "^dashboard/routes/([^/]+)\\.ts$" },
-      to: { path: "^dashboard/(server\\.ts|routes/)", pathNot: "^dashboard/routes/$1\\.ts$" },
+      to: {
+        path: "^dashboard/(server\\.ts|routes/)",
+        pathNot: "^dashboard/routes/$1\\.ts$",
+      },
     },
     {
       name: "D4-no-cycles",
-      comment: "D4: break the cycle by moving the shared piece down into services/ or types/.",
+      comment:
+        "D4: break the cycle by moving the shared piece down into services/ or types/.",
       severity: "error",
       from: { path: "^dashboard/" },
       to: { circular: true },
@@ -65,9 +69,11 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: "node_modules" },
-    exclude: { path: ["\\.test\\.ts$", "^dashboard/(public|coverage|node_modules)/"] },
-    tsPreCompilationDeps: true,
-    // The server tsconfig (Wave 1a Task 15) resolves "./x.js" imports to the .ts sources.
-    tsConfig: { fileName: "dashboard/tsconfig.server.json" },
+    exclude: {
+      path: ["\\.test\\.ts$", "^dashboard/(public|coverage|node_modules)/"],
+    },
+    // TypeScript 7.0 removed the classic compiler API that dependency-cruiser's tsc parser needs;
+    // swc parses .ts directly and dependency-cruiser resolves "./x.js" to .ts natively.
+    parser: "swc",
   },
 };

@@ -1,0 +1,175 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { MAX_DIFF_CHARS, type PipelineGitPort } from "../../contexts/delivery";
+import type { AdapterError, ProcessResult, ProcessRunner } from "../../shared/kernel/ports";
+import { err, ok, type Result } from "../../shared/kernel/result";
+import { isCommit, newestBase } from "../git/base-branch";
+import { testEnv } from "../process/bash-command-runner";
+import { runOrFail } from "../process/run-or-fail";
+
+const GIT_TIMEOUT_MS = 60_000;
+
+/** Added plus removed lines. A binary file has no line count, so the total is unknown. */
+export function sumNumstat(numstat: string): number | null {
+  let total = 0;
+  for (const line of numstat.split("\n").filter(Boolean)) {
+    const [added, removed] = line.split("\t").map(Number);
+    if (!Number.isInteger(added) || !Number.isInteger(removed)) return null;
+    total += (added ?? 0) + (removed ?? 0);
+  }
+  return total;
+}
+
+function detectJsRunner(cwd: string): string {
+  if (existsSync(join(cwd, "bun.lock")) || existsSync(join(cwd, "bun.lockb"))) return "bun";
+  if (existsSync(join(cwd, "pnpm-lock.yaml"))) return "pnpm";
+  if (existsSync(join(cwd, "yarn.lock"))) return "yarn";
+  return "npm";
+}
+
+export class GitPipelineOps implements PipelineGitPort {
+  private readonly env: Readonly<Record<string, string>>;
+
+  constructor(
+    private readonly runner: ProcessRunner,
+    env: Readonly<Record<string, string | undefined>>,
+  ) {
+    this.env = testEnv(env);
+  }
+
+  async isGitRepo(cwd: string): Promise<boolean> {
+    const r = await this.git(cwd, ["rev-parse", "--is-inside-work-tree"]);
+    return r.exitCode === 0 && r.stdout.trim() === "true";
+  }
+
+  async repoRoot(cwd: string): Promise<Result<string, AdapterError>> {
+    const r = await this.git(cwd, ["rev-parse", "--show-toplevel"]);
+    return r.exitCode === 0
+      ? ok(r.stdout.trim())
+      : err({ kind: "failed", message: r.stderr.trim() || `not a git repo: ${cwd}` });
+  }
+
+  async currentBranch(cwd: string): Promise<Result<string, AdapterError>> {
+    const r = await this.git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    return r.exitCode === 0
+      ? ok(r.stdout.trim())
+      : err({ kind: "failed", message: r.stderr.trim() });
+  }
+
+  async headSha(cwd: string): Promise<Result<string, AdapterError>> {
+    const r = await this.git(cwd, ["rev-parse", "HEAD"]);
+    return r.exitCode === 0
+      ? ok(r.stdout.trim())
+      : err({ kind: "failed", message: r.stderr.trim() });
+  }
+
+  async checkoutNewBranch(cwd: string, branch: string): Promise<Result<void, AdapterError>> {
+    const exists = await this.git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
+    const r =
+      exists.exitCode === 0
+        ? await this.git(cwd, ["checkout", branch])
+        : await this.git(cwd, ["checkout", "-b", branch]);
+    return r.exitCode === 0 ? ok(undefined) : err({ kind: "failed", message: r.stderr.trim() });
+  }
+
+  async checkoutBranch(cwd: string, branch: string): Promise<Result<void, AdapterError>> {
+    const r = await this.git(cwd, ["checkout", branch]);
+    return r.exitCode === 0 ? ok(undefined) : err({ kind: "failed", message: r.stderr.trim() });
+  }
+
+  async branchExists(cwd: string, branch: string): Promise<boolean> {
+    return isCommit((args) => this.git(cwd, args), `refs/heads/${branch}`);
+  }
+
+  resolveBase(cwd: string, baseBranch: string): Promise<string | null> {
+    return newestBase((args) => this.git(cwd, args), baseBranch);
+  }
+
+  private async range(cwd: string, baseBranch: string): Promise<string> {
+    return `${(await this.resolveBase(cwd, baseBranch)) ?? baseBranch}...HEAD`;
+  }
+
+  async diffStat(cwd: string, baseBranch: string): Promise<string> {
+    const r = await this.git(cwd, ["diff", "--stat", await this.range(cwd, baseBranch)]);
+    return r.exitCode === 0 ? r.stdout.trim() : "";
+  }
+
+  async diffText(cwd: string, baseBranch: string, maxChars = MAX_DIFF_CHARS): Promise<string> {
+    const r = await this.git(cwd, ["diff", "--no-color", await this.range(cwd, baseBranch)]);
+    return r.exitCode === 0 ? r.stdout.slice(0, maxChars) : "";
+  }
+
+  async changedLines(cwd: string, baseBranch: string): Promise<number | null> {
+    const r = await this.git(cwd, ["diff", "--numstat", await this.range(cwd, baseBranch)]);
+    return r.exitCode === 0 ? sumNumstat(r.stdout) : null;
+  }
+
+  async changedFiles(cwd: string, baseBranch: string): Promise<readonly string[] | null> {
+    const r = await this.git(cwd, [
+      "-c",
+      "core.quotepath=false",
+      "diff",
+      "--name-status",
+      "-z",
+      await this.range(cwd, baseBranch),
+    ]);
+    if (r.exitCode !== 0) return null;
+    const tokens = r.stdout.split("\0");
+    const paths = new Set<string>();
+    for (let i = 0; i < tokens.length; i++) {
+      const status = tokens[i];
+      if (!status) continue;
+      if (status.startsWith("R") || status.startsWith("C")) {
+        const from = tokens[++i];
+        const to = tokens[++i];
+        if (from) paths.add(from);
+        if (to) paths.add(to);
+      } else {
+        const p = tokens[++i];
+        if (p) paths.add(p);
+      }
+    }
+    return [...paths];
+  }
+
+  async detectTestCmd(cwd: string): Promise<string> {
+    const pkgPath = join(cwd, "package.json");
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+          scripts?: Record<string, string>;
+        };
+        if (pkg.scripts?.test && !pkg.scripts.test.includes("no test specified")) {
+          const pm = detectJsRunner(cwd);
+          return pm === "bun" ? "bun run test" : `${pm} test`;
+        }
+      } catch {
+        // fall through to other detectors
+      }
+    }
+    if (existsSync(join(cwd, "Cargo.toml"))) return "cargo test";
+    if (existsSync(join(cwd, "go.mod"))) return "go test ./...";
+    if (existsSync(join(cwd, "pytest.ini")) || existsSync(join(cwd, "pyproject.toml"))) {
+      return "pytest";
+    }
+    if (existsSync(join(cwd, "Makefile"))) return "make test";
+    return "";
+  }
+
+  private git(cwd: string, args: readonly string[]): Promise<ProcessResult> {
+    return runOrFail(this.runner, {
+      argv: [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-C",
+        cwd,
+        ...args,
+      ],
+      env: this.env,
+      timeoutMs: GIT_TIMEOUT_MS,
+    });
+  }
+}

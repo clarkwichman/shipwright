@@ -41,6 +41,18 @@ const PINNED: Record<string, { ratchet: boolean; files: string[]; ignores: strin
     files: ["src/**/*.ts"],
     ignores: ["src/adapters/**", "src/testing/**", "src/main.ts", "src/cli.ts", "src/**/*.test.ts"],
   },
+  "F5-no-adhoc-json-state": {
+    ratchet: false,
+    files: ["src/adapters/**/*.ts", "src/adapters/**/*.mts", "src/adapters/**/*.cts"],
+    ignores: [
+      "src/adapters/**/*.test.ts",
+      "src/adapters/state/file-pause-flag.ts",
+      "src/adapters/state/json-cost-ledger.ts",
+      "src/adapters/bench/jsonl-bench-store.ts",
+      "src/adapters/env/fs-env-cache.ts",
+      "src/adapters/observability/fs-vitals-store.ts",
+    ],
+  },
   "F6-agent-sdk-only-in-adapter": {
     ratchet: false,
     files: ["src/**/*.ts"],
@@ -119,22 +131,18 @@ const PINNED: Record<string, { ratchet: boolean; files: string[]; ignores: strin
     ],
   },
   "F9-bash-claude-token-scrub": { ratchet: false, files: BASH_FILES, ignores: [] },
-  // Error severity, zero baseline (#8614). The one exemption is the operator opt-in in sw-session.sh.
-  "F9-bash-no-permission-bypass": {
-    ratchet: false,
-    files: BASH_FILES,
-    ignores: ["scripts/sw-session.sh"],
-  },
-  "F10-bash-github-writes": { ratchet: true, files: BASH_FILES, ignores: [] },
-  "F10-bash-curl-github-writes": { ratchet: true, files: BASH_FILES, ignores: [] },
-  "F11-bash-no-eval-expansion": { ratchet: true, files: BASH_FILES, ignores: [] },
-  "F11-bash-no-gha-expression": { ratchet: true, files: BASH_FILES, ignores: [] },
+  // Error severity, zero baseline, zero exemptions (#8614, Wave 4 retirement of sw-session.sh).
+  "F9-bash-no-permission-bypass": { ratchet: false, files: BASH_FILES, ignores: [] },
+  "F10-bash-github-writes": { ratchet: false, files: BASH_FILES, ignores: [] },
+  "F10-bash-curl-github-writes": { ratchet: false, files: BASH_FILES, ignores: [] },
+  "F11-bash-no-eval-expansion": { ratchet: false, files: BASH_FILES, ignores: [] },
+  "F11-bash-no-gha-expression": { ratchet: false, files: BASH_FILES, ignores: [] },
   "F11-bash-no-grep-q-in-pipe": { ratchet: false, files: BASH_FILES, ignores: [] },
   "F11-bash-no-bsd-date": { ratchet: false, files: BASH_FILES, ignores: ["scripts/lib/compat.sh"] },
-  "F11-bash-no-pipe-to-shell": { ratchet: true, files: BASH_FILES, ignores: [] },
-  "F11-bash-no-shell-c-expansion": { ratchet: true, files: BASH_FILES, ignores: [] },
+  "F11-bash-no-pipe-to-shell": { ratchet: false, files: BASH_FILES, ignores: [] },
+  "F11-bash-no-shell-c-expansion": { ratchet: false, files: BASH_FILES, ignores: [] },
   "dashboard-subprocess-only-in-services": {
-    ratchet: true,
+    ratchet: false,
     files: ["dashboard/**/*.ts"],
     ignores: [
       "dashboard/**/*.test.ts",
@@ -167,10 +175,14 @@ const ARCH_STEPS = [
   "bun tools/arch/ast-scan.ts",
   "ast-grep test --skip-snapshot-tests --include-off",
   "bun tools/arch/size-ratchet.ts",
+  "bun tools/arch/f10-fence-check.ts",
   "bun tools/arch/workflow-injection.ts",
   "bun tools/arch/workflow-fail-closed.ts",
   "bun tools/arch/test-isolation.ts",
+  "bun tools/arch/test-completion.ts",
   "bun tools/arch/runtime-state.ts",
+  "bun tools/arch/bash-feature-ratchet.ts",
+  "bun tools/arch/e2e-gate.ts",
 ];
 
 // A fix names an action. Extend the list when a new rule needs another verb.
@@ -374,6 +386,45 @@ test("claims.ts exports exactly its validated operations (no raw runner, no alia
   expect(Object.keys(claims).sort()).toEqual(CLAIMS_EXPORTS);
 });
 
+const SUBPROCESS_GUARDS_EXPORTS = [
+  "SHIPWRIGHT_PATH_RE",
+  "SSH_HOST_RE",
+  "SSH_USER_RE",
+  "checkRemoteDaemonHealth",
+  "discoverGitRepoRoot",
+  "fetchGithubIssueSummary",
+  "isPipelineFor",
+  "isSignalablePid",
+  "isValidShipwrightPath",
+  "isValidSshHost",
+  "isValidSshUser",
+  "isValidWorkerCount",
+  "parsePsTable",
+  "pauseTrees",
+  "processTree",
+  "protectedPids",
+  "readProcessTable",
+  "readProcessTableAsync",
+  "readWorktreeChangedFiles",
+  "readWorktreeDiff",
+  "resumeLeftovers",
+  "resumeTrees",
+  "rootRefusal",
+  "scaleRemoteDaemon",
+  "signalPid",
+  "sshArgv",
+  "startLocalDaemon",
+  "stopLocalDaemon",
+  "stopTrees",
+  "triggerDaemonPatrol",
+  "validateMachineFields",
+];
+
+test("subprocess-guards.ts exports exactly its validated operations (no raw runner, no alias)", async () => {
+  const guards = await import(join(ROOT, "dashboard/services/subprocess-guards.ts"));
+  expect(Object.keys(guards).sort()).toEqual(SUBPROCESS_GUARDS_EXPORTS);
+});
+
 /**
  * `bun run arch` is exactly the checkers, in order, joined by `&&`: a substring match let a step
  * followed by `|| true` or `; echo` pass. Any other shell operator fails the test.
@@ -440,14 +491,14 @@ test("a force-added file is caught under every ignore form (anchored, no-slash, 
   try {
     const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: repo });
     git("init", "-q");
-    const files = [
+    const gitignoreFiles = [
       ".claude/anchored.json",
       ".claude/noslashdir/x.json",
       ".claude/q1.json",
       ".claude/a.json",
       ".claude/nested.json",
-      ".claude/excl.json",
     ];
+    const files = [...gitignoreFiles, ".claude/excl.json"];
     writeFileSync(
       join(repo, ".gitignore"),
       "/.claude/anchored.json\n.claude/noslashdir\n.claude/q?.json\n.claude/[a].json\n",
@@ -458,7 +509,8 @@ test("a force-added file is caught under every ignore form (anchored, no-slash, 
     writeFileSync(join(repo, ".git/info/exclude"), ".claude/excl.json\n");
     for (const f of files) writeFileSync(join(repo, f), "{}\n");
     git("add", "-f", "--", ...files, ".claude/.gitignore");
-    expect(trackedRuntimeState(repo).sort()).toEqual([...files].sort());
+    // Only tracked .gitignore rules trigger RS violations; developer-local .git/info/exclude is ignored (#8713).
+    expect(trackedRuntimeState(repo).sort()).toEqual([...gitignoreFiles].sort());
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -480,11 +532,8 @@ test("the developer's global excludes do not change the verdict (#8667)", () => 
   }
 });
 
-test("the bash bypass exemption is narrow: sw-session.sh spells the bypass flag once (F9, #8614)", async () => {
-  const src = await Bun.file(join(ROOT, "scripts/sw-session.sh")).text();
-  const spellings = src.match(/dangerously-skip-permissions/g) ?? [];
-  expect(spellings).toHaveLength(1);
-  expect(src).toContain('OPERATOR_BYPASS_FLAG="--dangerously-skip-permissions"');
+test("F9 bash permission-bypass rule has zero exemptions: sw-session.sh is retired (#8614)", async () => {
+  expect(await Bun.file(join(ROOT, "scripts/sw-session.sh")).exists()).toBe(false);
 });
 
 test("agent-exec.sh applies the shared policy and refuses policy overrides (F9, #8614)", async () => {

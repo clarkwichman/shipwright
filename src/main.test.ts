@@ -5,6 +5,7 @@ import type { Command } from "./cli/command";
 import { commands } from "./cli/commands";
 import { buildSafetyPorts, main } from "./main";
 import { fakeSafetyPorts } from "./testing/fake-safety-ports";
+import { createInMemoryDurability } from "./testing/in-memory-durability";
 import { createTestEnv } from "./testing/test-env";
 
 function io() {
@@ -48,10 +49,11 @@ test("a non-Error throw is still reported", async () => {
 });
 
 test("top-level --version and -v print the package version", async () => {
+  const pkg = (await import("../package.json")).default as { version: string };
   for (const flag of ["--version", "-v"]) {
     const c = io();
     expect(await main([flag], c.io)).toBe(0);
-    expect(c.out).toEqual(["4.1.0"]);
+    expect(c.out).toEqual([pkg.version]);
   }
 });
 
@@ -90,9 +92,10 @@ test("help lists aliases when present", async () => {
 });
 
 test("args are forwarded to the command", async () => {
+  const pkg = (await import("../package.json")).default as { version: string };
   const c = io();
   expect(await main(["hello", "--version"], c.io)).toBe(0);
-  expect(c.out).toEqual(["4.1.0"]);
+  expect(c.out).toEqual([pkg.version]);
 });
 
 test("a command gets the injected safety factory; hello never calls it", async () => {
@@ -122,7 +125,10 @@ test("a command gets the injected safety factory; hello never calls it", async (
 test("buildSafetyPorts keeps the pause flag where the bash daemon reads it", async () => {
   const env = createTestEnv();
   try {
-    const ports = buildSafetyPorts({ HOME: env.home, SHIPWRIGHT_STATE_DIR: join(env.root, "s") });
+    const ports = buildSafetyPorts(
+      { HOME: env.home, SHIPWRIGHT_STATE_DIR: join(env.root, "s") },
+      createInMemoryDurability(Date.now),
+    );
     await ports.pauseFlag.write("test", "2026-10-14T00:00:00.000Z");
     expect(existsSync(join(env.home, ".shipwright", "daemon-pause.flag"))).toBe(true);
   } finally {
@@ -140,3 +146,89 @@ test.each([
   expect(await main(argv, c.io)).toBe(2);
   expect(c.out).toEqual([]);
 });
+
+test("route persists decisions in durability.db without creating decisions.jsonl", async () => {
+  const env = createTestEnv();
+  try {
+    const vars = { HOME: env.home, SHIPWRIGHT_STATE_DIR: env.stateDir };
+    const first = io();
+    expect(
+      await main(
+        ["route", "decide", "--goal", "docs: fix typo", "--json"],
+        first.io,
+        commands,
+        fakeSafetyPorts,
+        vars,
+      ),
+    ).toBe(0);
+    expect(existsSync(join(env.stateDir, "durability.db"))).toBe(true);
+    expect(existsSync(join(env.home, ".shipwright", "routing", "decisions.jsonl"))).toBe(false);
+    const second = io();
+    expect(
+      await main(["route", "stats", "--json"], second.io, commands, fakeSafetyPorts, vars),
+    ).toBe(0);
+    expect(JSON.parse(second.out.join("\n"))).toMatchObject({ open: 1 });
+  } finally {
+    env.cleanup();
+  }
+});
+
+const RETIRED_BASH_COMMANDS = [
+  "changelog",
+  "mission-control",
+  "instrument",
+  "public-dashboard",
+  "stall-detector",
+  "upgrade",
+  "auth",
+  "github-app",
+  "trace",
+  "otel",
+  "testgen",
+  "dora",
+  "stream",
+  "replay",
+  "webhook",
+  "remote",
+  "ci",
+  "pr",
+  "logs",
+  "worktree",
+  "fleet",
+  "fix",
+  "setup",
+  "init",
+  "dashboard",
+  "connect",
+  "launchd",
+  "release",
+  "prep",
+  "doctor",
+  "ps",
+  "reaper",
+  "retro",
+  "activity",
+  "oversight",
+  "heartbeat",
+  "regression",
+  "hygiene",
+  "hello",
+  "pm",
+  "evidence",
+  "cleanup",
+] as const;
+
+test.each(RETIRED_BASH_COMMANDS)(
+  "%s --help runs cleanly in TS after bash retirement",
+  async (name) => {
+    const env = createTestEnv();
+    try {
+      const c = io();
+      const vars = { HOME: env.home, SHIPWRIGHT_STATE_DIR: env.stateDir };
+      expect(await main([name, "--help"], c.io, commands, fakeSafetyPorts, vars)).toBe(0);
+      expect(c.out.join("\n").length).toBeGreaterThan(0);
+    } finally {
+      env.cleanup();
+    }
+  },
+);

@@ -1,0 +1,71 @@
+---
+title: "v14 & v15 Machine-Verified TCB"
+description: "Closed-loop Lean 4.37.1 to zero-crate Rust CIC verification, ELF64 Intel CET (IBT/SHSTK), hermetic Linux rlimit/namespace seccomp-bpf sandboxing, native Rust TCB, and sealed Machine ProofReceipts."
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Shipwright **v14.0 (`ADR-0039`)** and **v15.0 (`ADR-0040`)** drop formal verification all the way from **machine-checked Lean 4.37.1 dependent-type proofs** down to **compiled ELF64 / x86-64 Intel CET binaries, Linux kernel `seccomp-bpf` bytecode, a zero-JS native Rust TCB, and post-quantum `WOTS-SHA256-w16` signed Machine ProofReceipts** — building on **v13.0 (`ADR-0038`)** AI-Research verified autonomy.
+
+<Aside type="caution" title="Before you rely on this">
+- These are commands you run yourself. The pipeline does not run them on your change.
+- They need Rust, Lean 4 and Z3, on Linux. If one is missing, the check fails. Since v15.0.1 they work from any folder.
+- 34 of the 59 Lean theorems are about the safety rules that production calls. They cover those rules only, not the rest of the TypeScript. The other 25 are about models written by hand.
+- `prove attest --verify` accepts a receipt only if a key you trust sealed it: this machine's own, or a public key you put in `~/.shipwright/trusted-keys/`. Receipts made before v17 have no seal and no longer verify.
+- With Rust 1.97, `prove tcb` can fail its binary audit, and `prove attest` and `shipwright demo` then fail too.
+</Aside>
+
+## Closed-Loop Architecture (v13.0 – v15.0)
+
+| Layer | ADR / Release | Command / Surface | What It Proves & Enforces |
+| --- | --- | --- | --- |
+| **Lean 4.37.1 → Rust CIC Bridge** | `ADR-0040` (v15) | `shipwright prove dual-kernel --lean4-bridge` | Compiles `lean/ShipwrightKernel/CicExportable.lean` under real `lean --trust=0`, exports its compiled `Lean.Environment` AST via `ExportCic.lean` (`lean4export` v3.0), and independently re-checks all 9 declarations. They are test terms for the checker, not safety properties. Runs in zero-crate `native/dual-kernel-rs --cic-check`. |
+| **Lean 4 Machine-Checked TCB** | `ADR-0039` (v14) | `shipwright prove lean` | Proves 59 theorems with no `sorry` and no custom axioms: 34 about the shipped rules in `src/shared/kernel/verified-core.ts` (`CoreTheorems`, ADR-0046), and 25 about the models `FenceToken`, `IfcLattice`, `DroTailCvar`, and `LratSoundness` under `lean --trust=0` with `#eval`/`unsafe`/`extern` input guards. |
+| **Bit-Exact `QF_BV` & 28-Step LRAT** | `ADR-0039` (v14) | `shipwright prove bitvec` | Live Z3 `QF_BV` proofs for `u32`/`i32`/`u64` overflow, underflow, truncation, and shift-width UB paired with an independently checked 27-bit (56-clause, 28-step) bit-blasted RUP LRAT certificate. |
+| **ELF64 & Hardware Intel CET** | `ADR-0039`/`0040` | `shipwright prove binary --require-cet` | Program-Header-authoritative ELF64 parser (`native/binary-verifier-rs`) enforcing PIE, Full RELRO, NX stack, strict W^X, zero `RPATH`/`RUNPATH`, 19 forbidden imports, trap opcode scan, hardware Intel CET (`PT_GNU_PROPERTY` `IBT`/`SHSTK`, `endbr64` count, ROP density), and deterministic SHA-256 Merkle root. |
+| **Hermetic `seccomp-bpf` Sandbox** | `ADR-0039`/`0040` | `shipwright guard sandbox --hermetic` | Applies POSIX `setrlimit` (`RLIMIT_CORE=0`, `NOFILE<=1024`, `FSIZE<=256MiB`) + unprivileged `unshare(CLONE_NEWUSER\|CLONE_NEWNET)` before locking `PR_SET_NO_NEW_PRIVS` + 46-instruction `seccomp-bpf` proved leak-free across 2^96 inputs by Z3 `QF_BV`. |
+| **Zero-JS Native Rust TCB (`G9_MACHINE_TCB`)** | `ADR-0039`/`0040` | `shipwright prove tcb` · `shipwright pcc verify --machine-tcb` | Mirrors all 4 Lean 4 modules outside Bun/JS (`12/12`), pre-exec ELF64 audited (`--forbid-raw-syscalls`), executed strictly inside `sandbox-rs`, cross-attested bit-for-bit, and wired into the `<250`-LOC PCC kernel as Gate 9. |
+| **Sealed Machine ProofReceipts** | `ADR-0040` (v15) | `shipwright prove attest [--out <file>] [--verify <file>]` | Executes all live v15 engines and binds commit SHA, Lean 4 theorem count, Lean 4 → Rust CIC export SHA-256, `QF_BV` + LRAT, ELF64 Merkle root, hermetic `rlimit` + `seccomp-bpf`, and native TCB SHA-256 into one receipt, sealed with this machine's key: Ed25519, plus ML-DSA-65 when Bun supports it ([ADR-0044](https://github.com/sethdford/shipwright/blob/main/docs/adr/0044-trusted-receipt-seals.md)). |
+| **v13.0 AI-Research Verified Autonomy** | `ADR-0038` (v13) | `shipwright guard lock` · `shipwright eval mutate-gates` · `shipwright spec probe` · `shipwright canary dro` | Pre-execution Honesty Spec Lock (`L1/L5/L6`), 10-fault Gate Mutator (`100%` kill / `0%` FPR), live Z3 `#probe` + `B1–B8` Claim Gate, De Bruijn AST canonicalizer, AutoSpec-Fix CEGAR, and Wasserstein-1 DRO TailCVaR with Z3 `QF_LRA` continuous drift proofs. |
+
+## End-to-End CLI Walkthrough
+
+```bash
+# 1. Run all 28 checks (no API key)
+shipwright demo
+
+# 2. Run the closed-loop Lean 4.37.1 -> ExportCic -> zero-crate Rust CIC bridge
+shipwright prove dual-kernel --lean4-bridge --json
+
+# 3. Verify ELF64 hardening + hardware Intel CET (IBT/SHSTK)
+shipwright prove binary --self-test --json
+
+# 4. Run hermetic POSIX rlimit + user/net namespace + Z3-proved seccomp-bpf self-test
+shipwright guard sandbox --hermetic --json
+
+# 5. Enforce Gate 9 (G9_MACHINE_TCB) in the <250-LOC PCC merge kernel
+shipwright pcc verify --machine-tcb --json
+
+# 6. Seal a machine receipt, then verify it offline
+shipwright prove attest --json
+shipwright prove attest --verify ~/.shipwright/v15-machine-receipt.json --json
+```
+
+## Live Runtime Sandboxing
+
+`sandbox-rs` runs commands that need no network. It blocks every internet socket, so it cannot run a live agent, which has to reach the model API. `loop` and `pipeline` refuse `SHIPWRIGHT_SANDBOX_BACKEND=seccomp` for that reason. To isolate live agents, use `srt`: see [Isolate the whole agent process](/shipwright/guides/trust-boundary/#isolate-the-whole-agent-process).
+
+```bash
+sandbox-rs --self-test                    # prove the filter works on this kernel
+sandbox-rs --hermetic --exec -- bun test  # run a command under it
+```
+
+## Live Control Plane APIs (`v13` / `v14` / `v15`)
+
+```bash
+curl -s http://127.0.0.1:8767/api/frontier/v15 | jq .
+curl -s http://127.0.0.1:8767/api/frontier/v14 | jq .
+curl -s http://127.0.0.1:8767/api/frontier/v13 | jq .
+```
+
+The Control Plane Studio Dashboard (`shipwright dashboard start`) automatically hydrates live `v15.0`, `v14.0`, and `v13.0` telemetry and receipt status cards above the `v9.0`–`v5.0` panels.

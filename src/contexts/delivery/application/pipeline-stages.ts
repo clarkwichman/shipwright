@@ -1,0 +1,234 @@
+import { err, ok, type Result } from "../../../shared/kernel/result";
+import { extractChecklistFromPlan, extractDodFromPlan } from "../domain/pipeline-machine";
+import type { PipelineState, StageId } from "../domain/pipeline-types";
+import { stageModel } from "../domain/stage-settings";
+import {
+  addUsage,
+  agentFailed,
+  alsoSpent,
+  type StageFailure,
+  type StageUsage,
+} from "../domain/stage-usage";
+import { type BuildContext, buildLoopRequest, createBuildContext } from "./pipeline-build-request";
+import { branchHasChanges, finishBuild } from "./pipeline-empty-build";
+import { tryRunFrontierDagBuild } from "./pipeline-frontier-build";
+import { describeRepair } from "./pipeline-lessons";
+import { type PreparedAcceptance, prepareAcceptance } from "./pipeline-stage-acceptance";
+import {
+  loadGroundingContext,
+  loadPlanGrounding,
+  resolveTeamPlan,
+  runIntake,
+  type StageContext,
+  type StageOutcome,
+  type StageResult,
+} from "./pipeline-stage-intake";
+import { resolveBaseConflict } from "./pipeline-steward-rounds";
+import { resolvePipelineTestCmd } from "./pipeline-test-cmd";
+import { BUILDER_TOOLS } from "./prompts";
+
+export type { StageContext, StageOutcome };
+
+const AGENT_TIMEOUT_MS = 600_000;
+const CANDIDATE_TEST_TIMEOUT_MS = 1_800_000;
+
+function buildDataEnvelope(state: PipelineState, extras: readonly string[]): string {
+  const sections = [`Goal: ${state.goal}`];
+  if (state.issueBody.trim()) sections.push(`Issue Details:\n${state.issueBody.trim()}`);
+  for (const x of extras) if (x.trim()) sections.push(x.trim());
+  return sections.join("\n\n");
+}
+
+async function runPlan(state: PipelineState, ctx: StageContext): Promise<StageResult> {
+  const role = resolveTeamPlan(state, ctx).roles.find((r) => r.role === "planner");
+  const grounding = await loadPlanGrounding(state, ctx);
+  const task = await ctx.ports.agent.runTask({
+    prompt: "Create a concise implementation plan with a Task Checklist and Definition of Done.",
+    data: buildDataEnvelope(state, [grounding.text]),
+    cwd: ctx.repoRoot,
+    model: stageModel(state, "plan", ctx.opts.model, role?.model),
+    effort: role?.effort ?? "high",
+    allowedTools: [...(role?.allowedTools ?? ["Read", "Glob", "Grep"])],
+    maxTurns: role?.maxTurns ?? 6,
+    maxBudgetUsd: 2,
+    timeoutMs: AGENT_TIMEOUT_MS,
+  });
+  if (!task.ok) return alsoSpent(agentFailed(task.error), grounding.usage);
+  const planMd =
+    task.value.summary.trim() ||
+    `# Implementation Plan\n\n## Task Checklist\n- [ ] ${state.goal}\n`;
+  const artDir = `${ctx.repoRoot}/.claude/pipeline-artifacts`;
+  const checklist = extractChecklistFromPlan(planMd);
+  await Promise.all([
+    ctx.ports.artifacts.write(`${artDir}/plan.md`, `${planMd}\n`),
+    ctx.ports.artifacts.write(`${artDir}/dod.md`, extractDodFromPlan(planMd)),
+    ctx.ports.artifacts.write(`${ctx.repoRoot}/.claude/pipeline-tasks.md`, checklist),
+    ctx.ports.artifacts.write(`${ctx.repoRoot}/.claude/tasks.md`, checklist),
+  ]);
+  return ok(addUsage(task.value.usage, grounding.usage));
+}
+
+async function runDesign(state: PipelineState, ctx: StageContext): Promise<StageResult> {
+  const role = resolveTeamPlan(state, ctx).roles.find((r) => r.role === "architect");
+  const artDir = `${ctx.repoRoot}/.claude/pipeline-artifacts`;
+  const [planRes, grounding] = await Promise.all([
+    ctx.ports.artifacts.read(`${artDir}/plan.md`),
+    loadGroundingContext(state, ctx),
+  ]);
+  const task = await ctx.ports.agent.runTask({
+    prompt: "Create a concise architecture design document covering interfaces and data models.",
+    data: buildDataEnvelope(state, [planRes.ok ? planRes.value : "", grounding]),
+    cwd: ctx.repoRoot,
+    model: stageModel(state, "design", ctx.opts.model, role?.model),
+    effort: role?.effort ?? "high",
+    allowedTools: [...(role?.allowedTools ?? ["Read", "Glob", "Grep"])],
+    maxTurns: role?.maxTurns ?? 6,
+    maxBudgetUsd: 2,
+    timeoutMs: AGENT_TIMEOUT_MS,
+  });
+  if (!task.ok) return agentFailed(task.error);
+  const design = task.value.summary.trim() || `# Architecture Design\n\n${state.goal}`;
+  await ctx.ports.artifacts.write(`${artDir}/design.md`, `${design}\n`);
+  return ok(addUsage(task.value.usage, {}));
+}
+
+interface CandidateAttempt {
+  readonly dir: string;
+  readonly passed: boolean;
+  readonly usage: StageUsage;
+  readonly output: string;
+  /** Set when the loop accepted ALREADY_DONE: the goal was met on the base with no change. */
+  readonly alreadyDone?: string;
+}
+
+async function runSingleCandidate(
+  state: PipelineState,
+  ctx: StageContext,
+  b: BuildContext,
+  verifyInsideClone: boolean,
+): Promise<Result<CandidateAttempt, StageFailure>> {
+  const cloneRes = await ctx.ports.handoff.prepare(ctx.repoRoot, b.baseSha);
+  if (!cloneRes.ok) return cloneRes;
+  const req = await buildLoopRequest(state, ctx, cloneRes.value, b);
+  ctx.emit("  Starting the build loop in a fresh clone");
+  const built = await ctx.ports.loopRunner.runBuildLoop(req);
+  ctx.emit(`  Build loop ${built.ok ? "finished" : "failed"}; judging its patch`);
+  if (!built.ok) {
+    await ctx.ports.handoff.cleanup(cloneRes.value);
+    return built;
+  }
+  let passed = true;
+  if (verifyInsideClone && b.testCmd.trim()) {
+    const t = await ctx.ports.commands.run(b.testCmd, cloneRes.value, CANDIDATE_TEST_TIMEOUT_MS);
+    passed = t.ok && t.value.passed;
+  }
+  const done = /✓ ALREADY_DONE accepted on iteration \d+: ([^\n]+)/.exec(built.value.output);
+  return ok({
+    dir: cloneRes.value,
+    passed,
+    ...(done?.[1] ? { alreadyDone: done[1].trim() } : {}),
+    usage: addUsage(built.value, {}),
+    output: built.value.output,
+  });
+}
+
+async function runTournamentCandidates(
+  state: PipelineState,
+  ctx: StageContext,
+  b: BuildContext,
+  attempts: number,
+  clones: string[],
+): Promise<
+  Result<{ readonly winner: CandidateAttempt; readonly usage: StageUsage }, StageFailure>
+> {
+  let winner: CandidateAttempt | null = null;
+  let lastErr: StageFailure = { kind: "failed", message: "build produced no candidate" };
+  let usage: StageUsage = {};
+  for (let i = 1; i <= attempts; i++) {
+    if (attempts > 1) ctx.emit(`  Tournament candidate ${i}/${attempts}...`);
+    const cand = await runSingleCandidate(state, ctx, b, attempts > 1);
+    if (!cand.ok) {
+      lastErr = cand.error;
+      usage = addUsage(usage, cand.error.usage ?? {});
+      continue;
+    }
+    clones.push(cand.value.dir);
+    usage = addUsage(usage, cand.value.usage);
+    winner = cand.value;
+    if (cand.value.passed) break;
+  }
+  return winner ? ok({ winner, usage }) : err({ ...lastErr, usage });
+}
+
+/** Brings the winning clone's patch to the branch, or says why there is nothing to bring. */
+async function applyWinner(
+  state: PipelineState,
+  ctx: StageContext,
+  b: BuildContext,
+  winner: CandidateAttempt,
+): Promise<StageResult> {
+  const { dir, alreadyDone: done } = winner;
+  if (done && !(await branchHasChanges(state, ctx, b.lockedTests))) {
+    // No diff means no PR. Fail with the reason (not "stuck") so a person can close the issue.
+    return err({
+      kind: "failed",
+      message: `already done: the goal is already met on the base, so there is nothing to change (${done}). Close the issue if that is right.`,
+    });
+  }
+  const msg = `build: ${state.goal}`;
+  const applied = await ctx.ports.handoff.exportAndApply(ctx.repoRoot, b.baseSha, dir, msg);
+  if (!applied.ok) return applied;
+  ctx.emit(`  Patch ${applied.value.applied ? "applied to the branch" : "was empty"}`);
+  const updates = applied.value.applied
+    ? await describeRepair(state, ctx, b.baseSha, winner.output)
+    : {};
+  return finishBuild(applied.value.applied, { updates }, state, ctx, b.lockedTests);
+}
+
+/** Locks the acceptance tests (ADR-0015), then builds on the commit that holds them. */
+async function runBuild(state: PipelineState, ctx: StageContext): Promise<StageResult> {
+  const caughtUp = await resolveBaseConflict(state, ctx);
+  const testCmd = await resolvePipelineTestCmd(state, ctx);
+  const locked = await prepareAcceptance(state, ctx, testCmd);
+  if (!locked.ok) return locked;
+  const built = await buildOnLock(state, ctx, testCmd, locked.value);
+  return alsoSpent(built, addUsage(locked.value.usage, caughtUp));
+}
+
+/** Runs build in parallel DAG waves (when decomposed) or disposable tournament clone(s) via ADR-0011. */
+async function buildOnLock(
+  state: PipelineState,
+  ctx: StageContext,
+  testCmd: string,
+  locked: PreparedAcceptance,
+): Promise<StageResult> {
+  const baseRes = await ctx.ports.git.headSha(ctx.repoRoot);
+  if (!baseRes.ok) return baseRes;
+  const buildCtx = await createBuildContext(state, ctx, baseRes.value, testCmd, locked);
+  const dagOut = await tryRunFrontierDagBuild(state, ctx, buildCtx);
+  if (dagOut !== null) return dagOut;
+  const clones: string[] = [];
+  try {
+    const attempts = resolveTeamPlan(state, ctx).attempts;
+    const picked = await runTournamentCandidates(state, ctx, buildCtx, attempts, clones);
+    if (!picked.ok) return picked;
+    const { winner, usage } = picked.value;
+    return alsoSpent(await applyWinner(state, ctx, buildCtx, winner), usage);
+  } finally {
+    await Promise.all(clones.map((d) => ctx.ports.handoff.cleanup(d)));
+  }
+}
+
+export async function runCoreStage(
+  stage: StageId,
+  state: PipelineState,
+  ctx: StageContext,
+): Promise<StageResult | null> {
+  if (stage === "intake") return runIntake(state, ctx);
+  if (stage === "plan") return runPlan(state, ctx);
+  if (stage === "design") return runDesign(state, ctx);
+  if (stage === "build") return runBuild(state, ctx);
+  return null;
+}
+
+export { BUILDER_TOOLS };

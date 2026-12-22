@@ -6,6 +6,7 @@ import {
   recordOutcome,
   routeIssue,
 } from "../../contexts/intelligence";
+import { runTopologyCli } from "../../contexts/orchestration";
 import type { Command, CommandContext } from "../command";
 import { adapterFailure, isHelpRequest, usageError } from "../shared";
 import {
@@ -24,8 +25,9 @@ type Sub = (typeof SUBCOMMANDS)[number];
 
 const usage = `USAGE
   shipwright route decide  (--issue-json FILE | --goal TEXT) [--issue N] [--repo OWNER/NAME]
-                           [--remaining-usd X] [--failure-class C] [--mode shadow|apply]
-                           [--template T] [--model M] [--effort E] [--attempts N] [--json]
+                           [--remaining-usd X] [--failure-class C] [--escalate-from M]
+                           [--mode apply|shadow] [--template T] [--model M] [--effort E]
+                           [--attempts N] [--json]
   shipwright route outcome --decision ID --result success|failure [--failure-class C]
                            [--cost-usd X] [--pr N] [--json]
   shipwright route stats   [--json]
@@ -39,14 +41,15 @@ DESCRIPTION
            passed with --template, --model, --effort or --attempts are kept as given. --remaining-usd
            (money left under the daily cap) only lowers attempts and the cap; at 0 the action is
            "defer". --failure-class budget or max_turns (a retry) moves the route up one tier.
+           --escalate-from M re-decides to a strictly stronger model tier (mid-loop escalation).
   outcome  Records how a routed run ended, so history and stats can use it.
   stats    Runs, success rate and cost per success for each tier.
 
-  The bash pipeline calls decide at start and outcome at the end. SHIPWRIGHT_ROUTER=shadow (the
-  default) logs the route without using it; apply uses it; off skips the router.
+  The bash pipeline calls decide at start and outcome at the end. SHIPWRIGHT_ROUTER=apply (the
+  default) uses the route; shadow logs it without applying; off skips the router.
 
 FILES
-  ~/.shipwright/routing/decisions.jsonl   one decision or outcome per line
+  $SHIPWRIGHT_STATE_DIR/durability.db   routing decisions and outcomes (RunJournal stream state:routing)
 
 EXIT CODES
   0  done      1  could not read or write the routing log      2  usage error`;
@@ -59,6 +62,7 @@ const ALLOWED: Readonly<Record<Sub, readonly string[]>> = {
     "--repo",
     "--remaining-usd",
     "--failure-class",
+    "--escalate-from",
     "--mode",
     "--template",
     "--model",
@@ -101,6 +105,7 @@ async function decideRequest(
   if (typeof overrides === "string") return overrides;
   const repo = f.values["--repo"];
   const failure = f.values["--failure-class"];
+  const escalateFrom = f.values["--escalate-from"];
   return {
     issueText: text,
     mode,
@@ -109,6 +114,7 @@ async function decideRequest(
     ...(repo === undefined ? {} : { repo }),
     ...(typeof remaining === "number" ? { remainingUsd: remaining } : {}),
     ...(failure === undefined ? {} : { previousFailure: failure }),
+    ...(escalateFrom === undefined ? {} : { escalateFrom }),
   };
 }
 
@@ -189,12 +195,23 @@ export const routeCommand: Command = {
   aliases: [],
   summary: "Adaptive compute router: pick template, model, effort and attempts by issue difficulty",
   usage,
+  moreFlags: [
+    "--attempts-file <path>",
+    "--demo",
+    "--files <n>",
+    "--coupling <n>",
+    "--ambiguity <n>",
+    "--pass-rate <n>",
+    "--budget <usd>",
+    "--threshold <n>",
+  ],
   async run(args, ctx) {
+    const [sub, ...rest] = args;
+    if (sub === "topology") return runTopologyCli(rest, ctx.io, ctx.workspace());
     if (isHelpRequest(args, [...SUBCOMMANDS])) {
       ctx.io.out(usage);
       return 0;
     }
-    const [sub, ...rest] = args;
     if (sub === undefined) return usageError(ctx.io, usage, "a subcommand is required");
     if (!(SUBCOMMANDS as readonly string[]).includes(sub)) {
       return usageError(ctx.io, usage, `unknown subcommand: ${sub}`);

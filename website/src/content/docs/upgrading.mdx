@@ -1,111 +1,100 @@
 ---
-title: Upgrading
-description: What to change when you upgrade Shipwright from 3.x to 4.0.
+title: Upgrading Shipwright
+description: Migration checklists for upgrading Shipwright from any version since 3.x to Shipwright v15.0.1.
 ---
+
+## 7.x to 15.0
+
+v8 to v15 add commands and one new gate. They don't remove any command that 7.0 supported in TypeScript.
+
+### 1. Check how you installed
+
+The `shipwright-cli` package on npm is still 3.3.0, so `npm install -g shipwright-cli@latest` downgrades you. Install from the release tag or a source checkout instead (see [Apply Upgrade](#apply-upgrade)).
+
+### 2. Expect a new gate before every pull request (v12)
+
+The `pr` stage now blocks when a change looks like it games its spec, breaks the information-flow policy, or exceeds its autonomy limits. `--skip-gates`, `--headless` and `--ci` don't turn it off. If a run stops in `pr`, the reason is printed in the stage output.
+
+### 3. Update scripts that call `scripts/sw-*.sh`
+
+v11.1 deleted the last of the legacy command scripts, such as `scripts/sw-pipeline.sh` and `scripts/sw-daemon.sh`. Call `shipwright <command>` instead.
+
+### 4. Optional tools for the new verifiers
+
+| Commands | Needs |
+| --- | --- |
+| `prove bitvec`, `spec probe`, `canary dro` | `z3` |
+| `prove dual-kernel` | Rust |
+| `prove binary`, `prove tcb`, `guard sandbox` | Rust and Linux |
+| `prove lean` | Lean 4 |
+| `prove attest`, `prove dual-kernel --lean4-bridge` | Rust, Lean 4 and Linux |
+
+`shipwright demo` runs 28 checks with no API key. With Bun and Z3 installed, 22 of them should pass anywhere. The other six test the v14 machine-level tools and also need Rust and Lean 4, on Linux. A missing tool shows as a failed check, and the demo then ends with "VERIFICATION FAILED".
+
+After each upgrade, delete `~/.shipwright/native-target`, and `native/*/target` in a source checkout. Shipwright reuses Rust tools it has already built, so old ones can make new options such as `guard sandbox --hermetic` fail.
+
+See the [v10 to v15 guide](/shipwright/guides/v10-v15-verified-autonomy/) for what each release added.
+
+## 6.x to 7.0
+
+Shipwright 7.0 introduces the **Zero-Human-Code-Review, Proof-Carrying Autonomous Software Factory (ADR-0031)** (`119` TypeScript CLI commands, `6/6` live Z3 theorems including `PCC-001`, and a `246`-LOC zero-dependency PCC merge kernel).
+
+1. **Verify your install live in 5 seconds (zero API keys):**
+   ```bash
+   shipwright demo
+   ```
+2. **New v7.0 Zero-Human-Review commands & endpoints:**
+   - `shipwright spec compile | check` — Markdown → `REQ-NNN` atoms + Z3 `:produce-unsat-cores true` contradiction prover.
+   - `shipwright satisfix verify` — 100% `REQ-NNN` requirement traceability gate + anti-satisficing diff scanner.
+   - `shipwright exception check` — Spec-first Review-by-Exception policy (`zero_human_review` vs. human sign-off on specs, TCB, and irreversible boundaries).
+   - `shipwright shadow mine | replay | compare` — Differential production-traffic shadow replay & runtime invariant miner.
+   - `shipwright pcc init | verify` — `< 250`-LOC 8-gate Proof-Carrying Change merge kernel (`ALLOW_ZERO_HUMAN_MERGE`).
+   - `shipwright canary evaluate` — `1% → 10% → 50% → 100%` progressive rollout with automatic SLO breach rollback & `@smt-invariant` compilation.
+   - `GET /api/frontier/v7` & `POST /api/webhook/github` — v7.0 Zero-Human-Review Readiness scorecard and HMAC-SHA256 webhook intake.
+
+## 5.x to 6.0
+
+Shipwright 6.0 completed the **100/100 TypeScript-on-Bun DDD architecture** (`0` remaining bash commands) and introduced **v6.0 Beyond-the-Frontier pillars (ADR-0029)** plus **7 formally verified safeguards (ADR-0030)**.
+
+1. **Optional `z3` binary for live formal proofs & PatchGuard 10-CVE:**
+   ```bash
+   sudo apt-get update && sudo apt-get install -y z3   # Ubuntu / Debian
+   brew install z3                                     # macOS
+   shipwright prove --preset all
+   ```
+2. **Model routing & hard reviewer decorrelation:**
+   - `SHIPWRIGHT_ROUTER` now defaults to `apply` (`SW_LEGACY_MODEL_ROUTING` is retired).
+   - Configure a second provider family (`GEMINI_API_KEY`, `OPENAI_API_KEY`, or `SHIPWRIGHT_LOCAL_LLM_URL`) for decorrelated review/judge stages, or explicitly set `SHIPWRIGHT_ALLOW_CORRELATED_REVIEW=1`.
+3. **New v6.0 commands & telemetry:** `shipwright guard check | simulate | bft`, `shipwright twin verify | chaos`, `shipwright escalate assess`, `shipwright self-play run`, and live `/api/frontier/v6` telemetry.
+
+## 4.x to 5.0
+
+- **M3 Multi-Machine Postgres Durability:** set `SHIPWRIGHT_MODE=m3` and `SHIPWRIGHT_DATABASE_URL=postgres://...`.
+- **v5.0 Autonomy commands:** `shipwright prove`, `shipwright sre`, `shipwright lead`, `shipwright immune`, `shipwright merge-train`, `shipwright mcp-server`, `shipwright a2a`.
+
+## 4.0 to 4.1
+
+- **Patch handoff is on by default**: agents build in disposable clones with zero GitHub credentials and submit judged patches.
+- **Dashboard RBAC enforced on all mutating routes**: default role is `viewer`; exposed dashboards refuse PAT sign-in and require GitHub OAuth + `SHIPWRIGHT_FLEET_TOKEN`.
 
 ## 3.x to 4.0
 
-Shipwright 4.0 changes several defaults around the dashboard, fleet invites, agent
-permissions and model selection. Work through this checklist before you upgrade a server,
-a fleet or a CI setup. The full list of changes is in [CHANGELOG.md](https://github.com/sethdford/shipwright/blob/main/CHANGELOG.md).
+- **Bun 1.2.19+** is required (`bun install` replaces `npm install`).
+- Dashboard binds `127.0.0.1` by default (`SW_DASHBOARD_HOST=0.0.0.0` opts in to remote binding).
+- Pass fleet invite tokens via stdin or `--token-file` (CLI `--token` is refused).
+- Agents never receive `GH_TOKEN`/`GITHUB_TOKEN` and use model aliases from `config/models.json` (`opus`, `sonnet`, `haiku`).
 
-### 1. Install Bun
-
-Bun 1.2.19 or later is required. The commands that moved to TypeScript need it: `hello`,
-plus the new `gates`, `failure`, `breaker`, `budget`, `intake`, `pause`, `resume` and
-`paused`. In a source checkout, `bun.lock` is the only root lockfile and `package-lock.json`
-is gone, so use `bun install` instead of `npm install` or `npm ci` ([#8670](https://github.com/sethdford/shipwright/pull/8670), [#8535](https://github.com/sethdford/shipwright/pull/8535)).
+## Apply Upgrade
 
 ```bash
-curl -fsSL https://bun.sh/install | bash
-bun --version   # 1.2.19 or later
-```
+# Source checkout: everything, including the dashboard
+git fetch --tags && git checkout v15.0.1
+bun install && bun run dashboard:build && bun link
 
-### 2. Dashboard: choose the bind address
+# Or the CLI only (no dashboard bundle)
+bun add -g github:sethdford/shipwright#v15.0.1
 
-The dashboard now binds `127.0.0.1` by default. Before 4.0 it listened on every interface
-([#8534](https://github.com/sethdford/shipwright/pull/8534)). For server or fleet mode, opt in explicitly:
-
-```bash
-shipwright dashboard --host 0.0.0.0
-# or
-SW_DASHBOARD_HOST=0.0.0.0 shipwright dashboard
-```
-
-Read [dashboard-exposure.md](https://github.com/sethdford/shipwright/blob/main/docs/dashboard-exposure.md) before you expose it. Role authorization
-is not yet enforced on every mutating route ([#8720](https://github.com/sethdford/shipwright/issues/8720)).
-
-### 3. Fleet invites: no tokens on the command line
-
-`shipwright connect join` refuses `--token <t>` and a positional token. The old
-`GET /api/join/<token>` and `GET /api/team/invite/<token>` routes return 410 ([#8627](https://github.com/sethdford/shipwright/pull/8627)).
-Upgrade the dashboard and its workers together, then join like this:
-
-```bash
-shipwright connect join --url https://dashboard.example:8767            # prompts for the token
-shipwright connect join --url https://dashboard.example:8767 < token.txt # token on stdin
-shipwright connect join --url https://dashboard.example:8767 --token-file ~/.shipwright/invite-token
-```
-
-### 4. Agents: no GitHub credentials
-
-Agents never receive `GH_TOKEN`, `GITHUB_TOKEN` or similar credentials ([#8624](https://github.com/sethdford/shipwright/pull/8624)). Keep `gh`
-calls, `git push` and private-repo fetches in the pipeline or your own scripts, not in agent
-prompts or custom agent instructions.
-
-### 5. Agents: least-privilege permission policy
-
-Every Claude call runs under `config/agent-permissions.json` ([#8660](https://github.com/sethdford/shipwright/pull/8660), [#8675](https://github.com/sethdford/shipwright/pull/8675)). The policy is an
-allowlist of tools and commands. Shell commands run in the Claude Code sandbox with no network
-access, and agents cannot read `~/.ssh`, `~/.config/gh`, `~/.aws` and similar paths. The CLI
-refuses to start when the sandbox is unavailable.
-
-- **Linux hosts and self-hosted runners** that run agents need `bubblewrap` and `socat`.
-  On Ubuntu 24.04 and later, bubblewrap also needs an AppArmor profile that allows user
-  namespaces. `scripts/ci/agent-sandbox-setup.sh` does this on GitHub runners, and
-  `scripts/lib/agent-sandbox.sh check` tells you what is missing.
-- **macOS** uses the built-in sandbox and needs no setup.
-- If your tasks need commands that the policy does not allow, adjust
-  `config/agent-permissions.json` in your checkout.
-
-### 6. Models: use aliases
-
-Models are chosen by alias from `config/models.json` ([#8676](https://github.com/sethdford/shipwright/pull/8676)). The aliases are `opus`,
-`sonnet` (the default) and `haiku`, mapped to the Claude 5.5 family ([#8634](https://github.com/sethdford/shipwright/pull/8634)). Agents no longer
-receive `ANTHROPIC_MODEL` or `ANTHROPIC_SMALL_FAST_MODEL`. A pipeline refuses to start when
-`--model`, `--fallback-model` or a `SW_MODEL_*` value is neither an alias nor a model
-ID listed in `config/models.json`.
-
-```bash
-shipwright pipeline start --issue 42 --model opus
-```
-
-To change which model an alias means, or to use another model ID, edit or add an alias in
-`config/models.json`.
-Do not use `ANTHROPIC_MODEL`.
-
-### 7. Repositories: `.claude/` runtime state is untracked
-
-Loop logs, loop state, caches and evidence files under `.claude/` are now git-ignored ([#8667](https://github.com/sethdford/shipwright/pull/8667)).
-The daemon writes its `last_optimization` record to `.claude/daemon-runtime.json`.
-`.claude/daemon-config.json` stays tracked, because it is hand-written config.
-
-If a branch committed those runtime files, merging 4.0 gives you modify/delete conflicts.
-Resolve them by untracking the files and keeping your working copies:
-
-```bash
-git rm --cached -r --ignore-unmatch .claude/loop-logs .claude/loop-state.md
-```
-
-### Then upgrade
-
-```bash
-# Source install
-git pull && ./install.sh
-
-# Or compare and apply from the repo
-shipwright upgrade          # show what would change
-shipwright upgrade --apply
-
-shipwright doctor           # verify
+# Verify
+shipwright --version
+shipwright doctor
 ```

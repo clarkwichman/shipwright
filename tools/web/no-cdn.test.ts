@@ -15,7 +15,7 @@ const FLAG: Array<[string, string]> = [
   ["a.ts", "await import(`https://esm.sh/x`)"],
   ["a.ts", 'const s=document.createElement("script"); s.src = "https://cdn.example.com/x.js";'],
   ["a.ts", 'el.innerHTML = `<script src="https://cdn.example.com/x.js"></script>`'],
-  ["a.ts", 'el.innerHTML = `<link rel=stylesheet href=${"https://cdn.x/a.css"}>`'],
+  ["a.ts", `el.innerHTML = \`<link rel=stylesheet href=\${"https://cdn.x/a.css"}>\``],
   ["a.ts", 'new FontFace("X", "url(https://fonts.example.com/x.woff2)")'],
   ["a.html", '<script\n  src="https://cdn.example.com/x.js"></script>'],
   ["a.html", "<script src='https://cdn.example.com/x.js'></script>"],
@@ -68,7 +68,7 @@ const FLAG: Array<[string, string]> = [
   ["a.ts", 'import("https://github.com/evil/x.js")'],
 
   // Schemes other than http(s) are not allowed, and a WebSocket template fails closed.
-  ["a.ts", "const ws = new WebSocket(`ws://${location.host}/ws`)"],
+  ["a.ts", `const ws = new WebSocket(\`ws://\${location.host}/ws\`)`],
   ["a.ts", 'const ws = new WebSocket("wss://evil.io/ws")'],
 ];
 
@@ -86,6 +86,7 @@ const ALLOW: Array<[string, string]> = [
   ["a.html", '<script src="/dist/main.js"></script>'],
   ["a.html", '<a href="http://localhost:3000/">local</a>'],
   ["a.html", '<svg xmlns="http://www.w3.org/2000/svg"></svg>'],
+  ["a.html", 'const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");'],
   ["a.ts", 'const local = "http://localhost:9999/api";'],
 ];
 

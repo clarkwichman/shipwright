@@ -3,7 +3,7 @@
  * caller (the bash pipeline stage) runs a fix round through the patch handoff, then calls
  * `pushFix` (steward-push.ts), `postReplies` and `rerunJobs`, each an idempotent GitHub write.
  */
-import { idempotencyKey } from "../../../shared/kernel/durability";
+import { type FenceToken, idempotencyKey } from "../../../shared/kernel/durability";
 import type { AdapterError } from "../../../shared/kernel/ports";
 import { ok, type Result } from "../../../shared/kernel/result";
 import {
@@ -15,10 +15,13 @@ import {
   summaryBody,
 } from "../domain/steward-brief";
 import {
+  type BaseFailures,
   type CheckFailure,
   type CheckRun,
   type ChecksSummary,
+  checkKey,
   checkState,
+  failureSignatures,
   latestRuns,
   summarizeChecks,
   triageFailures,
@@ -35,6 +38,7 @@ import {
   candidateWriters,
 } from "../domain/steward-reviews";
 import type { StewardPorts, StewardReader } from "../ports";
+import { withStewardFence } from "./steward-lease";
 
 export interface InspectRequest {
   readonly pr: number;
@@ -43,6 +47,8 @@ export interface InspectRequest {
   readonly bots: ReadonlySet<string>;
   /** The caller waited long enough that a commit with no checks has no CI. */
   readonly noChecksOk?: boolean;
+  /** The caller can merge the base into the branch and resolve a conflict. */
+  readonly canMergeBase?: boolean;
 }
 
 export interface StewardReport {
@@ -70,16 +76,19 @@ export async function inspectPull(
   if (!self.ok) return self;
   const pull = await ports.reader.pull(req.pr);
   if (!pull.ok) return pull;
-  const runs = await ports.reader.checkRuns(pull.value.headSha);
+  const { state, headSha, baseSha, headRef, conflicts } = pull.value;
+  const runs = await ports.reader.checkRuns(headSha);
   if (!runs.ok) return runs;
-  const failures = await classify(ports.reader, latestRuns(runs.value), pull.value.baseSha);
+  const failures = await classify(ports.reader, latestRuns(runs.value), baseSha);
   const comments = await trustedComments(ports.reader, req, self.value);
   if (!comments.ok) return comments;
   const checks = summarizeChecks(runs.value);
   const decision = decideNext(
     {
-      prState: pull.value.state,
+      prState: state,
       fork: pull.value.crossRepository,
+      conflicts: conflicts === true,
+      canMergeBase: req.canMergeBase === true,
       noChecksOk: req.noChecksOk === true,
       checks,
       failures,
@@ -90,10 +99,7 @@ export async function inspectPull(
   );
   return ok({
     pr: req.pr,
-    state: pull.value.state,
-    headSha: pull.value.headSha,
-    baseSha: pull.value.baseSha,
-    headRef: pull.value.headRef,
+    ...{ state, headSha, baseSha, headRef },
     checks,
     failures,
     comments: comments.value,
@@ -136,19 +142,30 @@ async function classify(
       return { run, log: log.ok ? log.value : "" };
     }),
   );
-  return triageFailures(withLogs, await failingOn(reader, baseSha));
+  const headKeys = new Set(failed.map((r) => checkKey(r)));
+  return triageFailures(withLogs, await failingOn(reader, baseSha, headKeys));
 }
 
-/** Check names that fail on `sha`. Unknown (unreadable) means none, so nothing is excused. */
-async function failingOn(reader: StewardReader, sha: string): Promise<Set<string>> {
-  if (!/^[0-9a-f]{40}$/.test(sha)) return new Set();
+/** Failure signatures per `(app, check name)` on `sha`. Unknown (unreadable) means none excused. */
+async function failingOn(
+  reader: StewardReader,
+  sha: string,
+  headKeys: ReadonlySet<string>,
+): Promise<BaseFailures> {
+  if (!/^[0-9a-f]{40}$/.test(sha)) return new Map();
   const runs = await reader.checkRuns(sha);
-  if (!runs.ok) return new Set();
-  return new Set(
-    latestRuns(runs.value)
-      .filter((r) => checkState(r) === "failed")
-      .map((r) => r.name),
+  if (!runs.ok) return new Map();
+  const baseFailed = latestRuns(runs.value).filter(
+    (r) => checkState(r) === "failed" && headKeys.has(checkKey(r)),
   );
+  const entries = await Promise.all(
+    baseFailed.slice(0, MAX_LOGS).map(async (run) => {
+      if (run.jobId === null) return [checkKey(run), new Set<string>()] as const;
+      const log = await reader.jobLog(run.jobId);
+      return [checkKey(run), log.ok ? failureSignatures(log.value) : new Set<string>()] as const;
+    }),
+  );
+  return new Map(entries);
 }
 
 export interface ReplyRequest {
@@ -160,6 +177,8 @@ export interface ReplyRequest {
   readonly repliesText: string;
   /** False when the round committed nothing: a "fixed" report is then posted as no change. */
   readonly changed: boolean;
+  /** Live lease fence when the caller already holds one; else a scoped PR lease is acquired. */
+  readonly fence?: FenceToken;
 }
 
 export interface ReplyOutcome {
@@ -175,6 +194,18 @@ export async function postReplies(
   const replies = parseReplies(req.repliesText, new Set(req.offered.map((c) => c.id))).map((r) =>
     !req.changed && r.status === "fixed" ? { ...r, status: "declined" as const } : r,
   );
+  if (replies.length === 0) return ok({ replied: [], unhandled: req.offered.map((c) => c.id) });
+  return withStewardFence(ports.queue, req.pr, `reply:${req.sha}`, req.fence, (fence) =>
+    writeReplies(ports, req, replies, fence),
+  );
+}
+
+async function writeReplies(
+  ports: StewardPorts,
+  req: ReplyRequest,
+  replies: readonly FixerReply[],
+  fence: FenceToken,
+): Promise<Result<ReplyOutcome, AdapterError>> {
   const byId = new Map(req.offered.map((c) => [c.id, c]));
   const inline = replies.filter((r) => byId.get(r.id)?.kind === "inline");
   const rest = replies.filter((r) => byId.get(r.id)?.kind !== "inline");
@@ -182,6 +213,7 @@ export async function postReplies(
     const c = byId.get(r.id) as ActionableComment;
     const key = idempotencyKey("steward", `pr${req.pr}`, "reply", String(r.id), req.sha);
     const posted = await ports.writer.replyToReviewComment(
+      fence,
       key,
       req.pr,
       c.threadId,
@@ -189,7 +221,7 @@ export async function postReplies(
     );
     if (!posted.ok) return posted;
   }
-  const summary = await postSummary(ports, req, rest);
+  const summary = await postSummary(ports, req, rest, fence);
   if (!summary.ok) return summary;
   const replied = new Set(replies.map((r) => r.id));
   return ok({
@@ -202,11 +234,17 @@ async function postSummary(
   ports: StewardPorts,
   req: ReplyRequest,
   replies: readonly FixerReply[],
+  fence: FenceToken,
 ): Promise<Result<void, AdapterError>> {
   if (replies.length === 0) return ok(undefined);
   const ids = replies.map((r) => String(r.id)).join("-");
   const key = idempotencyKey("steward", `pr${req.pr}`, "summary", ids, req.sha);
-  const posted = await ports.writer.commentOnPull(key, req.pr, summaryBody(replies, req.sha));
+  const posted = await ports.writer.commentOnPull(
+    fence,
+    key,
+    req.pr,
+    summaryBody(replies, req.sha),
+  );
   return posted.ok ? ok(undefined) : posted;
 }
 
@@ -214,15 +252,20 @@ export async function rerunJobs(
   ports: StewardPorts,
   pr: number,
   jobIds: readonly number[],
+  fence?: FenceToken,
 ): Promise<Result<readonly number[], AdapterError>> {
-  const done: number[] = [];
-  for (const id of jobIds) {
-    const r = await ports.writer.rerunJob(
-      idempotencyKey("steward", `pr${pr}`, "rerun", String(id)),
-      id,
-    );
-    if (!r.ok) return r;
-    done.push(id);
-  }
-  return ok(done);
+  if (jobIds.length === 0) return ok([]);
+  return withStewardFence(ports.queue, pr, `rerun:${jobIds.join(",")}`, fence, async (live) => {
+    const done: number[] = [];
+    for (const id of jobIds) {
+      const r = await ports.writer.rerunJob(
+        live,
+        idempotencyKey("steward", `pr${pr}`, "rerun", String(id)),
+        id,
+      );
+      if (!r.ok) return r;
+      done.push(id);
+    }
+    return ok(done);
+  });
 }

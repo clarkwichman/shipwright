@@ -1,7 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowseRequest, BrowserDriver, FlowResult } from "../../contexts/quality";
+import {
+  type BrowseRequest,
+  type BrowserDriver,
+  type FlowResult,
+  isAllowedHostPattern,
+} from "../../contexts/quality";
 import { driveFlow, type FlowSink, listen, type PwPage } from "./playwright-flow";
 
 /**
@@ -42,27 +47,42 @@ interface Playwright {
 
 export type PlaywrightLoader = () => Promise<Playwright | null>;
 
+const SYSTEM_CHROMIUM_PATHS = [
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+];
+
 const defaultLoader: PlaywrightLoader = async () => {
-  try {
-    const name = "playwright";
-    return (await import(name)) as Playwright;
-  } catch {
-    return null;
+  for (const name of ["playwright", "playwright-core"]) {
+    try {
+      return (await import(name)) as Playwright;
+    } catch {
+      /* try next package */
+    }
   }
+  return null;
 };
 
-const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0", "[::]", "::"]);
 const VIEWPORT = { width: 1280, height: 800 };
+
+function isLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return LOCAL.has(h) || h.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(h);
+}
 
 /** host:port with the scheme's default port filled in, so origins compare by value. */
 function hostPort(u: URL): string {
   const port = u.port || (u.protocol === "https:" || u.protocol === "wss:" ? "443" : "80");
-  return `${LOCAL.has(u.hostname) ? "local" : u.hostname}:${port}`;
+  return `${isLocalHost(u.hostname) ? "local" : u.hostname.toLowerCase()}:${port}`;
 }
 
 /**
  * True for the app's own host and port (localhost and 127.0.0.1 count as one), inline data, and
- * allowHosts entries (`*.example.com` matches subdomains). Other local ports are refused.
+ * allowHosts entries (`*.example.com` matches subdomains). Other local ports are always refused.
  */
 export function hostAllowed(url: string, appUrl: string, allow: readonly string[]): boolean {
   let u: URL;
@@ -73,8 +93,13 @@ export function hostAllowed(url: string, appUrl: string, allow: readonly string[
   }
   if (u.protocol === "data:" || u.protocol === "blob:" || u.protocol === "about:") return true;
   if (hostPort(u) === hostPort(new URL(appUrl))) return true;
-  const host = u.hostname;
-  return allow.some((a) => (a.startsWith("*.") ? host.endsWith(a.slice(1)) : host === a));
+  const host = u.hostname.toLowerCase();
+  if (isLocalHost(host)) return false;
+  return allow.some((raw) => {
+    if (!isAllowedHostPattern(raw)) return false;
+    const a = raw.toLowerCase();
+    return a.startsWith("*.") ? host.endsWith(a.slice(1)) : host === a;
+  });
 }
 
 export class PlaywrightBrowser implements BrowserDriver {
@@ -111,9 +136,17 @@ export class PlaywrightBrowser implements BrowserDriver {
     }
   }
 
-  private launch(pw: Playwright): Promise<PwBrowser> {
-    const path = this.executablePath ? { executablePath: this.executablePath } : {};
-    return pw.chromium.launch({ headless: true, ...path });
+  private async launch(pw: Playwright): Promise<PwBrowser> {
+    if (this.executablePath) {
+      return pw.chromium.launch({ headless: true, executablePath: this.executablePath });
+    }
+    try {
+      return await pw.chromium.launch({ headless: true });
+    } catch (firstErr) {
+      const sys = SYSTEM_CHROMIUM_PATHS.find((p) => existsSync(p));
+      if (!sys) throw firstErr;
+      return pw.chromium.launch({ headless: true, executablePath: sys });
+    }
   }
 
   private async fence(context: PwContext, req: BrowseRequest, blocked: string[]): Promise<void> {
@@ -133,6 +166,32 @@ export class PlaywrightBrowser implements BrowserDriver {
     });
   }
 
+  private async openPage(
+    browser: PwBrowser,
+    req: BrowseRequest,
+    videoDir: string | null,
+    blocked: string[],
+  ): Promise<{
+    context: PwContext;
+    page: PwPage & { video(): { path(): Promise<string> } | null };
+  }> {
+    const base = { viewport: VIEWPORT, serviceWorkers: "block" };
+    const options = videoDir ? { ...base, recordVideo: { dir: videoDir, size: VIEWPORT } } : base;
+    const context = await browser.newContext(options);
+    await this.fence(context, req, blocked);
+    try {
+      return { context, page: await context.newPage() };
+    } catch (err) {
+      await context.close().catch(() => {});
+      if (!videoDir || !/ffmpeg/i.test(err instanceof Error ? err.message : String(err))) {
+        throw err;
+      }
+      const fallback = await browser.newContext(base);
+      await this.fence(fallback, req, blocked);
+      return { context: fallback, page: await fallback.newPage() };
+    }
+  }
+
   private async flow(
     browser: PwBrowser,
     req: BrowseRequest,
@@ -142,12 +201,8 @@ export class PlaywrightBrowser implements BrowserDriver {
     // A private folder for the raw recording; its bytes are handed to save() and it is removed.
     const videoDir = req.video ? mkdtempSync(join(tmpdir(), "sw-proof-video-")) : null;
     try {
-      const recordVideo = videoDir ? { recordVideo: { dir: videoDir, size: VIEWPORT } } : {};
-      const options = { viewport: VIEWPORT, serviceWorkers: "block", ...recordVideo };
-      const context = await browser.newContext(options);
       const blocked: string[] = [];
-      await this.fence(context, req, blocked);
-      const page = await context.newPage();
+      const { context, page } = await this.openPage(browser, req, videoDir, blocked);
       const sink: FlowSink = { consoleErrors: [], pageErrors: [], httpErrors: [] };
       listen(page, sink);
       const driven = await driveFlow(page, { index, flow, baseUrl: req.baseUrl, save: req.save });

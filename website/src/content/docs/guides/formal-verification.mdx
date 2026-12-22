@@ -1,0 +1,102 @@
+---
+title: Formal Verification, SpecGuard & PatchGuard 10-CVE
+description: Live Z3 SMT-LIB2 proofs, pure TypeScript AST bug-finding, SpecGuard anti-vacuity & Spec-Lock, PatchGuard 10-CVE symbolic verification, and optional Anthropic Rattle/AnTT.
+---
+
+Shipwright verifies critical code, merge gates, and security fixes mathematically — not just with example-based unit tests. Every check runs live against **Z3** (`z3 -smt2 -in`) and optionally **Anthropic Rattle/AnTT**, returning exit `0` only on `unsat` proof and exit `2` with concrete counterexample witnesses on failure.
+
+## What is proved about Shipwright itself
+
+The rules that decide whether something may happen live in one small file, `src/shared/kernel/verified-core.ts`, and production calls them from there. Lean 4 and Z3 get their definitions by translating that file, so a bug in a rule breaks its proof.
+
+| Rule | Where it runs | What is proved, for every input |
+| --- | --- | --- |
+| **Job leases** | Every queue write, on SQLite and Postgres | Once another worker has claimed a job, the previous one can never write to it again, whatever the clocks say. A live lease can't be taken. Finished work stays finished. |
+| **Daily budget** | Before work is dispatched | Runs that cost no more than their estimate never take spend past the cap. A spent budget, or an incomplete ledger, admits nothing. |
+| **Proof-carrying change verdict** | `pcc verify`, and the PR stage, which reports it | Needs all 8 gates. One counterexample, a missing proof or a known vulnerability stops it. |
+| **Auto-merge verdict** | The pipeline's `merge` stage, and `shipwright trust` | Needs passing tests, an approved review, a clean audit, a sealed receipt, tests that catch at least 80% of small wrong versions of the change, no high-risk file, and at most 150 lines in 6 files. |
+| **Agent monitor** | Tool calls to the MCP server | After an edit, "complete" is refused until tests pass. After reading untrusted text, an unfenced external write is refused for good. |
+| **Data flow** | `guard`, and the gate before a PR | Data that is trusted less than a destination requires never gets there. |
+
+The pipeline's `merge` stage follows the auto-merge verdict once the pull request's checks are green and its review comments are handled. When the verdict is no, the pull request stays open and [waits for you](/shipwright/guides/pipeline/#when-a-merge-waits-for-you).
+
+CI also makes 167 small wrong versions of these rules and checks that every one breaks a theorem.
+
+**Not proved:** the code around the rules, the databases, whether your tests are any good, and what the model writes. Those are tested, sandboxed or reviewed. See [ADR-0046](https://github.com/sethdford/shipwright/blob/main/docs/adr/0046-proofs-about-the-shipped-code.md).
+
+```bash
+shipwright prove lean --json     # needs Lean 4
+```
+
+## 1. Built-In Factory Invariants (`shipwright prove --preset all`)
+
+Z3 answers six questions about the same shipped rules:
+
+| ID | Preset | What Z3 proves (`unsat` for all inputs) |
+| --- | --- | --- |
+| `FENCE-001` | `durability-fencing` | A worker with an older epoch never passes the lease check. |
+| `BUDGET-001` | `budget-cap` | An admitted run that costs at most its estimate stays within the cap. |
+| `TRUST-001` | `trust-tier` | A change with high-risk files, failed or missing evidence, or more than 150 lines never auto-merges. |
+| `BREAKER-001` | `breaker-monotonicity` | Once the budget is spent, more spending never reopens it that day. |
+| `F10-001` | `f10-idempotency` | After a takeover, the previous holder can't start or finish a side effect. |
+| `PCC-001` | `pcc-kernel` | The merge kernel never allows a merge without a person when a gate fails or a counterexample exists. |
+
+```bash
+shipwright prove --preset all --json
+```
+
+## 2. Automated TS AST Spec Synthesis & Anti-Vacuity (`--synthesize`)
+
+`shipwright prove --synthesize <file.ts>` parses TypeScript functions with a pure recursive-descent AST analyzer, compiles guards and `@requires`/`@ensures` JSDoc contracts into SMT-LIB2, and runs live Z3:
+
+- **Bug finding + guard synthesis:** catches real defects (e.g., division-by-zero, negative return underflows) with concrete counterexample models and prints copy-pasteable TypeScript guards.
+- **SpecGuard Anti-Vacuity (ADR-0030):** before accepting any `unsat` proof, Shipwright strips the negated postcondition and checks precondition satisfiability. Contradictory preconditions (like `@requires x > 10` and `@requires x < 5`) fail closed with exit `2` and `vacuity: "unsatisfiable_preconditions"`.
+
+```bash
+shipwright prove --synthesize src/billing/discount.ts --json
+```
+
+## 3. Contract Spec-Locking (`--spec-lock`)
+
+Prevents an agent from passing formal proofs by silently weakening the specification:
+
+```bash
+shipwright prove --spec-lock before.ts after.ts --json
+```
+
+Detects and blocks (exit `2`):
+- `contract-deleted` — removed `@ensures` or `@requires` annotations
+- `ensures-weakened` — relaxed postcondition bounds
+- `requires-strengthened` — narrowed input domain to exclude valid callers
+- `function-renamed-escape` — renamed a contracted function to evade verification
+- `vacuous-or-tautology-contract` — trivially true or unsatisfiable contracts
+
+## 4. PatchGuard-Lean 10-CVE Symbolic Verifier (`--cve`)
+
+Regex and unit-test checks often accept **shallow bypass patches** (for example, `p.startsWith(root)` without a trailing `/` separator, or bounding `width` and `height` separately without checking `width * height * bpp`).
+
+`shipwright prove --cve <file.ts>` runs live Z3 across **10 real CVE security-invariant templates** (`CVE-2007-4559`, `CVE-2022-40898`, `CVE-2023-24329`, `CVE-2020-26116`, `CVE-2023-32681`, `CVE-2023-44271`, `CVE-2022-36087`, `CVE-2023-43804`, `CVE-2024-21503`, `CVE-2023-38325`):
+
+- Distinguishes `vulnerable`, `shallow_bypass`, and `proved_safe`.
+- Verifies **benign-input preservation** so over-restrictive patches are caught as `regression_blocked`.
+- Says `NOT CHECKED`, and exits with 2, when none of the 10 patterns occurs in the file. Other kinds of vulnerability, such as SQL injection, are not covered.
+- Persists live results to `~/.shipwright/patchguard-audit.json` for the Control Plane Studio (`GET /api/frontier/v6`).
+
+```bash
+shipwright prove --cve src/security/sandbox-path.ts --json
+```
+
+## 5. Optional Anthropic Rattle / AnTT Backend (ADR-0028)
+
+Shipwright also supports Anthropic's Rattle/AnTT verification language behind a process-isolated TypeScript JSON-IPC bridge (`--backend auto|z3|rattle`), including proof-cheating diff audits (`--audit-diff`) that reject `proved = False` or weakened `#[total]` contracts.
+
+```bash
+shipwright prove --backend rattle --file spec/rattle/shipwright_invariants/src/lib.rt --contracts-only --json
+```
+
+## Next Steps
+
+- [v7.0 Zero-Human-Review & PCC Kernel](/shipwright/guides/v7-zero-human-review/)
+- [v6.0 Safeguards, Twins & BOED](/shipwright/guides/v6-safeguards/)
+- [Trust & Cryptographic Attestations](/shipwright/guides/trust-and-attestations/)
+- [Self-Evolving Factory & SAGE](/shipwright/guides/self-evolving-factory/)

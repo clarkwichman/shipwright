@@ -141,12 +141,12 @@ print_test_section "every test-command call site goes through the gate"
 # Any line that runs a test-command variable (bash -c / eval / timeout … bash -c) must use
 # sw_test_gate_env or run inside ( sw_test_gate_scrub && … ), and every file with such a line must
 # load the lib itself.
-gated_files=(sw-loop.sh lib/pipeline-stages-build.sh lib/pipeline-stages-review.sh
-    lib/pipeline-quality-checks.sh lib/test-holdout.sh lib/mutation-executor.sh sw-evidence.sh)
-run_re='(bash -c|eval) "\$\{?(test_cmd|TEST_CMD|_vg_cmd|test_wrapper|extra_wrapper|command_str|property_cmd|check_cmd)'
+gated_files=(lib/pipeline-stages-build.sh lib/pipeline-stages-review.sh
+    lib/pipeline-quality-checks.sh lib/test-holdout.sh lib/mutation-executor.sh)
+run_re='(bash -c|eval|sw_test_gate_run(_timeout)?( [^ ]+)?|sw_test_gate_env|sw_test_gate_scrub &&) "\$\{?(test_cmd|TEST_CMD|active_test_cmd|extra_cmd|_vg_cmd|test_wrapper|extra_wrapper|command_str|property_cmd|check_cmd|run_argv|extra_run_argv|_vg_argv)'
 for f in "${gated_files[@]}"; do
     calls="$(grep -E "$run_re" "$SCRIPT_DIR/$f" | grep -c . || true)"
-    ungated="$(grep -E "$run_re" "$SCRIPT_DIR/$f" | grep -vcE 'sw_test_gate_env|\( sw_test_gate_scrub && ' || true)"
+    ungated="$(grep -E "$run_re" "$SCRIPT_DIR/$f" | grep -vcE 'sw_test_gate_(env|run|run_timeout)|\( sw_test_gate_scrub && ' || true)"
     assert_eq "$f: no test command runs outside the gate (${calls:-0} call sites)" "0" "${ungated:-0}"
     if grep -qE '^source "\$(SCRIPT_DIR|\(dirname "\$\{BASH_SOURCE\[0\]\}"\))(/lib)?/test-gate-env.sh"' "$SCRIPT_DIR/$f"; then
         assert_pass "$f loads test-gate-env.sh unconditionally"
@@ -154,8 +154,8 @@ for f in "${gated_files[@]}"; do
         assert_fail "$f loads test-gate-env.sh unconditionally"
     fi
 done
-loop_calls="$(grep -cE "$run_re" "$SCRIPT_DIR/sw-loop.sh" || true)"
-assert_eq "sw-loop.sh has its four test-command call sites" "4" "${loop_calls:-0}"
+assert_eq "sw-loop.sh legacy bash script retired" "absent" \
+    "$([[ -f "$SCRIPT_DIR/sw-loop.sh" ]] && echo present || echo absent)"
 
 print_test_section "test gate: Claude CLI points at an empty config dir (#8616)"
 gate_cfg="$(sw_test_gate_env bash -c 'printf "%s\n" "$CLAUDE_CONFIG_DIR"; find "$CLAUDE_CONFIG_DIR" -mindepth 1 | wc -l')"
@@ -327,6 +327,7 @@ cp "$SCRIPT_DIR/lib/test-helpers.sh" "$e2e_tree/scripts/lib/"
 cp "$SCRIPT_DIR/lib/test-isolate.sh" "$e2e_tree/scripts/lib/"
 [[ -f "$SCRIPT_DIR/lib/compat.sh" ]] && cp "$SCRIPT_DIR/lib/compat.sh" "$e2e_tree/scripts/lib/"
 [[ -f "$SCRIPT_DIR/lib/models.sh" ]] && cp "$SCRIPT_DIR/lib/models.sh" "$e2e_tree/scripts/lib/"  # W2-07: compat.sh sources it
+if [[ -f "$SCRIPT_DIR/lib/gh-write.sh" ]]; then cp "$SCRIPT_DIR/lib/gh-write.sh" "$e2e_tree/scripts/lib/"; fi
 export E2E_GH_LOG="$TEST_TEMP_DIR/e2e-gh.log"
 : > "$E2E_GH_LOG"
 mock_binary "gh" 'printf "%s\n" "$*" >> "$E2E_GH_LOG"; exit 0'
@@ -385,28 +386,19 @@ for f in "${agent_files[@]}"; do
     fi
 done
 assert_eq "no agent claude invocation bypasses agent-exec (scripts, hooks, install.sh)" "0" "$unrouted_total"
-# Heredoc launchers (sw-session.sh) are templates: ast-grep and the regex above cannot see them. They
-# must name the helper through the placeholder that awk fills with SW_AGENT_EXEC.
-assert_eq "session launchers run claude through agent-exec (both templates)" "2" "$(grep -c "^__AGENT_EXEC__ claude __CLAUDE_FLAGS__" "$SCRIPT_DIR/sw-session.sh")"
-assert_eq "session launchers fill the placeholder from SW_AGENT_EXEC (both fill calls)" "2" "$(grep -c '_sw_fill_launcher "\$LAUNCHER"' "$SCRIPT_DIR/sw-session.sh")"
-assert_eq "session launchers fill through the literal helper (no gsub or awk -v)" "0" "$(grep -cE 'gsub\(/__|awk -v' "$SCRIPT_DIR/sw-session.sh" || true)"
-assert_eq "no session hint tells the user to type bare claude" "0" "$(grep -c "Type 'claude' to restart" "$SCRIPT_DIR/sw-session.sh" || true)"
-# The fill is tested on the real function, with paths holding & and " (gsub() mangled them).
-fill_fn="$TEST_TEMP_DIR/fill-fn.sh"
-sed -n '/^_sw_fill_launcher() {/,/^}/p' "$SCRIPT_DIR/sw-session.sh" > "$fill_fn"
-printf '%s\n' 'cd __DIR__ || exit 1' 'PROMPT=$(cat __PROMPT__)' '"__AGENT_EXEC__" claude __CLAUDE_FLAGS__' > "$TEST_TEMP_DIR/fill-tpl.sh"
-hostile_dir='/x&y"q'
-hostile_prompt='/p&q'
-filled="$(SW_DIR="$hostile_dir" SW_PROMPT="$hostile_prompt" SW_FLAGS="--f" SW_AGENT_EXEC="/s/agent.sh" bash -c 'source "$1"; _sw_fill_launcher "$2"' _ "$fill_fn" "$TEST_TEMP_DIR/fill-tpl.sh")"
-# printf %q values survive the shell: a filled template that prints the helper path prints it back as
-# one argument (the template is run as a file, not built into a string).
-odd_exec="/tmp/sw odd dir/agent-exec's.sh"
-odd_q="$(printf '%q' "$odd_exec")"
-printf '%s\n' 'printf "%s\n" __AGENT_EXEC__' > "$TEST_TEMP_DIR/fill-odd.sh"
-SW_AGENT_EXEC="$odd_q" bash -c 'source "$1"; _sw_fill_launcher "$2" > "$3"' _ "$fill_fn" "$TEST_TEMP_DIR/fill-odd.sh" "$TEST_TEMP_DIR/fill-odd-out.sh"
-assert_eq "a %q helper path splits back into one word" "$odd_exec" "$(bash "$TEST_TEMP_DIR/fill-odd-out.sh")"
-assert_eq "the fill writes a path with & and \" literally" "cd $hostile_dir || exit 1" "$(sed -n 1p <<<"$filled")"
-assert_eq "the fill writes a prompt path with & literally" "PROMPT=\$(cat $hostile_prompt)" "$(sed -n 2p <<<"$filled")"
-assert_eq "the fill writes the agent-exec path" '"/s/agent.sh" claude --f' "$(sed -n 3p <<<"$filled")"
+# sw-session.sh was retired in Wave 4 (ported to TypeScript); verify no bash heredoc launcher remains.
+assert_eq "sw-session.sh is retired (zero bash heredoc launchers)" "false" "$([[ -f "$SCRIPT_DIR/sw-session.sh" ]] && echo true || echo false)"
+
+# #8616: dev-machine ~/.netrc, curl config, ssh-agent, and ~/.claude config are isolated inside test gate
+gate_dev_isolation=$(
+    export SSH_AUTH_SOCK="/tmp/fake-ssh.sock" CURL_HOME="/tmp/real-curl" NETRC="/tmp/real-netrc" CLAUDE_CONFIG_DIR="/tmp/real-claude"
+    sw_test_gate_scrub
+    claude_isolated=0
+    [[ "${CLAUDE_CONFIG_DIR:-}" != "/tmp/real-claude" && -n "${CLAUDE_CONFIG_DIR:-}" ]] && claude_isolated=1
+    printf '%s|%s|%s|%s' "${CURL_HOME:-}" "${NETRC:-}" "${SSH_AUTH_SOCK:-}" "$claude_isolated"
+)
+assert_eq "#8616 test gate isolates CURL_HOME, NETRC, SSH_AUTH_SOCK, and CLAUDE_CONFIG_DIR" \
+    "/nonexistent/sw-no-curl-home|/nonexistent/sw-no-netrc||1" \
+    "$gate_dev_isolation"
 
 print_test_results

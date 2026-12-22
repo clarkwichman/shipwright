@@ -7,6 +7,372 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [18.0.0] — 2026-12-22
+
+Shipwright **18.0.0 (`ADR-0043`)** pushes formal verification and autonomous operations past bounded checks into **unbounded inductive proofs with Lean 4 export, true 255-bit arithmetic zero-knowledge proofs in zero-crate Rust, RFC 6962 transparency logs + hardware enclave quote verification, multi-service assume-guarantee composition, ddmin chaos-to-invariant synthesis, and a live closed-loop Proof-Carrying Autopilot**:
+
+### Six v18.0 Deep-Frontier Pillars (`ADR-0043`)
+- **Pillar 1 — Unbounded $k$-Induction + Lean 4 Proof Export (`shipwright protocol --inductive`, [#9162](https://github.com/sethdford/shipwright/pull/9162)):** pure F1 `compileKInductionQueries` proves F10 Lease and Distributed Saga invariants for all $t \in \mathbb{N}$ in Z3 `QF_LIA`, paired with zero-`sorry`, zero-axiom Lean 4 structural induction proof `unbounded_no_split_brain` verified live by `lean`.
+- **Pillar 2 — True Arithmetic ZK Proofs in Zero-Crate Rust (`native/zk-prover-rs`, `shipwright zk --circuit`, [#9162](https://github.com/sethdford/shipwright/pull/9162)):** Rust TCB binary #6 (Linux Full RELRO + PIE, ELF64-audited) implementing 255-bit Pedersen homomorphic balance proofs, Fiat-Shamir Schnorr PoK, and 16-bit CDS 1-out-of-2 OR bit-range SLO proofs.
+- **Pillar 3 — RFC 6962 Transparency Log & Hardware Enclave Verifier (`shipwright enclave`, [#9162](https://github.com/sethdford/shipwright/pull/9162)):** exact RFC 6962 §2.1 inclusion & consistency proofs (`oldRoot ⊑ newRoot`) paired with WOTS-bound AMD SEV-SNP / Intel TDX / AWS Nitro / TPM 2.0 quote verification rejecting split-view rewrites and debug enclaves.
+- **Pillar 4 — Assume-Guarantee Compositional Multi-Service Verifier (`shipwright compose`, [#9164](https://github.com/sethdford/shipwright/pull/9164)):** verifies microservice DAG acyclicity, auth-level monotonicity, RPS amplification, end-to-end latency SLOs, and retry-storm multiplicative caps via Z3 `QF_LIA`.
+- **Pillar 5 — Adversarial Chaos-to-Invariant Synthesizer (`shipwright chaos`, [#9164](https://github.com/sethdford/shipwright/pull/9164)):** injects stale-epoch, clock-skew, WAL corruption, and rogue MCP exfil faults, minimizes failing traces with Delta Debugging (`ddmin`), and proves synthesized Z3 guards eliminate the fault class (`sat` → `unsat`).
+- **Pillar 6 — Live Closed-Loop Proof-Carrying Autopilot (`shipwright autopilot`, [#9164](https://github.com/sethdford/shipwright/pull/9164)):** unifies SQLite expand-contract Z3 migrations, live `runtime-guard-rs`, Z3 rollback quorum + F10 `(FenceToken, IdempotencyKey)` rollback, RFC 6962 consistency proofs, and `zk-prover-rs` conservation proofs into a hybrid PQ `WOTS-SHA256-w16` signed receipt.
+- **Unified Control Plane Integration:** **36 governed MCP tools** under TAP Reference Monitor, **43-stage** zero-API-key `shipwright demo`, Control Plane Studio `GET /api/frontier/v18` + UI card, 6 ELF64-audited zero-crate Rust TCB binaries (13 release assets), non-mocked `v18-live-proofs.test.ts`, `ADR-0043`, Starlight guide, and clean-room `pack:verify`.
+
+---
+
+## [17.0.0] — 2026-12-22
+
+Shipwright **17.0.0 (`ADR-0042`)** expands Shipwright into **multi-step distributed protocol verification, zero-knowledge compliance proofs, continuous post-deploy runtime attestation, real enterprise format connectors, formal API/Protobuf Liskov subtyping, and federated multi-repo proof meshes**:
+
+### Six v17.0 Frontier Pillars (`ADR-0042`)
+- **Pillar 1 — Bounded Temporal & Distributed Protocol Prover (`shipwright protocol`, [#9157](https://github.com/sethdford/shipwright/pull/9157)):** pure F1 `k`-step Z3 `QF_LIA` Bounded Model Checker (`protocol-bmc.ts`) proving Shipwright's own F10 lease split-brain impossibility and distributed saga invariants with concrete step-by-step counterexample traces.
+- **Pillar 2 — Zero-Knowledge Selective-Disclosure Audit Proofs (`shipwright zk`, [#9157](https://github.com/sethdford/shipwright/pull/9157)):** salted SHA-256 Merkle commitment tree + Fiat-Shamir challenge + 67-chain `WOTS-SHA256-w16` root signature proving compliance claims offline with zero confidential secret leakage.
+- **Pillar 3 — Continuous Runtime Attestation & Drift-to-Rollback (`shipwright runtime`, [#9157](https://github.com/sethdford/shipwright/pull/9157)):** zero-crate Rust TCB binary #5 (`native/runtime-guard-rs`) verifying live binary/config SHA-256 & Linux posture, paired with Z3 `QF_LIA` rollback quorum proofs and F10-fenced quarantine.
+- **Pillar 4 — Real Live Enterprise Connectors ([#9158](https://github.com/sethdford/shipwright/pull/9158)):** native `terraform show -json` & `kubectl get -o json` snapshot parsing in `shipwright iac`, `Cargo.lock`/`package-lock.json`/`bun.lock` → CycloneDX 1.6 SBOMs (`--lockfile` / `--sbom-out`) in `shipwright supply-chain`, and Prometheus Alertmanager / PagerDuty v3 webhook ingestion in `shipwright ops`.
+- **Pillar 5 — Formal API / Wire-Protocol & Liskov Compatibility Prover (`shipwright contract`, [#9158](https://github.com/sethdford/shipwright/pull/9158)):** OpenAPI, JSON Schema & Protobuf (`.proto`) parser + Z3 `QF_LIA` precondition-weakening / postcondition-strengthening subtyping prover blocking breaking wire changes before merge.
+- **Pillar 6 — Federated Multi-Repo Proof Mesh & Proof-Carrying A2A (`shipwright mesh`, [#9158](https://github.com/sethdford/shipwright/pull/9158)):** Merkle-chained Fleet Proof Registry with transitive cross-repo verification and WOTS-signed Proof-Carrying A2A v1.0 task handoffs.
+- **Unified Control Plane Integration:** **32 governed MCP tools** under TAP Reference Monitor, **39-stage** zero-API-key `shipwright demo`, Control Plane Studio `GET /api/frontier/v17` + UI card, non-mocked `v17-live-proofs.test.ts`, `ADR-0042`, Starlight guide, and clean-room `pack:verify`.
+
+---
+
+## [16.1.0] — 2026-12-22
+
+Shipwright **16.1.0** upgrades all **6 Enterprise Domain Packs (`ADR-0041`)** from demo-only verification to **production real-file & real-flag CLI execution** plus **offline post-quantum WOTS receipt/bundle verification**, and resolves the two Ubuntu/CI packaging regressions caught on `v16.0.0`:
+
+### Production Real-File & Offline Verification Across All 6 Packs
+- **Pack 1 (`shipwright ops verify`):** accepts real `--file <alert.json>` or `--target <svc> --namespace <ns> --replicas <N>` flags, runs live Z3 `QF_LIA` blast-radius proofs + F10 fenced execution, and exits `2` fail-closed on policy or Z3 violation.
+- **Pack 2 (`shipwright data verify --file <pipeline.json>`):** validates real `baselineSchema` → `nextSchema` evolution, Z3 column-level PII IFC `lineage`, and Z3 row/revenue/null invariants.
+- **Pack 3 (`shipwright iac verify --file <main.tf|deploy.yaml|plan.json>`):** adds pure F1 Terraform HCL (`.tf`) and Kubernetes YAML (`.yaml`/`.yml`) parsers (`src/contexts/governance/domain/iac-parsers.ts`) feeding live Z3 `QF_LIA` policy verification.
+- **Pack 4 (`shipwright supply-chain attest --out <file> | verify --receipt <file>`):** writes real 67-chain `WOTS-SHA256-w16` `SignedSupplyChainReceipt` JSON to disk and provides offline fail-closed tamper verification.
+- **Pack 5 (`shipwright migrate verify --file <mig.sql> [--phase expand|backfill|contract]`):** splits `-- DOWN` / `-- +migrate Down` sections and proves expand-contract lock safety and reversibility with live Z3.
+- **Pack 6 (`shipwright comply bundle --out <file> | verify --bundle <file>`):** writes real `WOTS-SHA256-w16` SOC 2 / ISO 27001 / HIPAA `SignedComplianceBundle` JSON to disk and provides offline fail-closed tamper verification.
+
+### Release CI & Full RELRO Hardening
+- **Linux Full RELRO + PIE Native Rust Builds (`native-crate.ts`, `sandbox-cli.ts`):** passes `RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now"` on Linux hosts so `binary-verifier-rs` and `sandbox-rs` compiled on Ubuntu 24.04 GitHub runners always satisfy Full RELRO (`PT_GNU_RELRO` + `BIND_NOW`).
+- **Pack Verification & Version Consistency:** hardened `tools/release/verify-npm-pack.ts` (`hasCargo` guard + stderr/stdout diagnostics) and synchronized all shell helper `VERSION` constants via `scripts/update-version.sh 16.1.0`.
+
+---
+
+## [16.0.0] — 2026-12-22
+
+Shipwright **16.0.0** expands Shipwright into a **Universal Formally Verified Autonomous Control Plane (`ADR-0041`)**, shipping **6 Enterprise Domain Packs** with live Z3 proofs, statically enforced F10 `(FenceToken, IdempotencyKey)` writers, live Rust ELF64/seccomp verification, and 67-chain `WOTS-SHA256-w16` post-quantum receipts:
+
+### Six Enterprise Domain Packs (`ADR-0041`)
+- **Pack 1 — Autonomous Operations & AIOps (`shipwright ops`, [#9147](https://github.com/sethdford/shipwright/pull/9147)):** pure F1 remediation planner with automatic inverse rollbacks, live Z3 `QF_LIA` blast-radius/quorum/traffic/cost proofs, and F10-fenced `OpsWriter` / `FencedOpsWriter`.
+- **Pack 2 — Verified Data & Analytics Pipelines (`shipwright data`, [#9147](https://github.com/sethdford/shipwright/pull/9147)):** schema-evolution widening checks, Z3 `QF_LIA` column-level `PUBLIC < INTERNAL < PII < PCI` IFC non-interference with SHA-256 declassifiers, Shadow-Twin drift bounds, and cost-capped F10 `DataWriter` / `FencedDataWriter`.
+- **Pack 3 — Infrastructure-as-Code Policy Verifier & Cloud FinOps (`shipwright iac`, [#9151](https://github.com/sethdford/shipwright/pull/9151)):** Z3 `QF_LIA` Terraform + Kubernetes security proofs (0 wildcard IAM, 0 public buckets, 0 open DB ports, 0 privileged pods) and p99-headroom FinOps right-sizing verification.
+- **Pack 4 — Zero-Trust Supply-Chain & Binary Release (`shipwright supply-chain`, [#9151](https://github.com/sethdford/shipwright/pull/9151)):** CycloneDX SBOM + lockfile integrity, live `binary-verifier-rs --audit`, live `sandbox-rs --hermetic --self-test`, and 67-chain `WOTS-SHA256-w16` release attestation with tamper rejection.
+- **Pack 5 — Zero-Downtime Database & Schema Migrations (`shipwright migrate`, [#9151](https://github.com/sethdford/shipwright/pull/9151)):** Z3 `QF_LIA` expand-contract lock-safety & reversibility proofs, live dual-version (N-1 / N+1) SQLite query verification, and F10-fenced `MigrationWriter` / `FencedMigrationWriter`.
+- **Pack 6 — AI/ML Model Ops Release Gate & Regulated Compliance (`shipwright comply`, [#9151](https://github.com/sethdford/shipwright/pull/9151)):** Honesty Lock ML release gate (zero silent arm drops + exact paired sign-test), Z3 double-entry financial conservation-of-value proofs, and offline-verifiable `WOTS-SHA256-w16` SOC 2 (`CC6.1`/`CC8.1`), ISO 27001 (`A.8.25`), and HIPAA (`§164.312(b)`) Compliance Evidence Bundles.
+- **Unified Control Plane Integration:** 27 governed MCP tools under TAP Reference Monitor, **34-stage** live zero-API-key `shipwright demo`, Control Plane Studio `GET /api/frontier/v16` + UI card, non-mocked `v16-live-proofs.test.ts`, and hardened clean-room `pack:verify`.
+
+---
+
+## [15.0.1] — 2026-12-21
+
+Shipwright **15.0.1** resolves **all 6 real-world GA packaging, cross-repo execution, telemetry, landing-page, and CI reliability gaps** surfaced by live adversarial testing:
+
+### GA Hardening Fixes
+- **Cross-Repo & Read-Only Global Install Execution (`ws.packageRoot` + Writable Cargo Target Cache):** introduced `src/contexts/quality/application/native-crate.ts` and updated all six v14/v15 CLI handlers (`lean-prover-cli.ts`, `lean4-cic-bridge-cli.ts`, `dual-kernel-cli.ts`, `binary-verifier-cli.ts`, `tcb-kernel-cli.ts`, `sandbox-cli.ts`) to resolve `lean/` and `native/` from `ws.packageRoot ?? ws.cwd` and compile Rust binaries into `~/.shipwright/native-target/<crate>` when prebuilt binaries aren't present — proving full Lean 4 + Rust CIC + ELF64/CET + hermetic `seccomp-bpf` + `prove attest` execution from any external directory or read-only global install.
+- **Complete npm Tarball Packaging & Clean-Room v15 E2E (`package.json` + `pack:verify`):** bundled `lean/` (`44 KB`) and `native/*/Cargo.toml` + `native/*/src/` (`176 KB`, excluding `native/*/target/` build artifacts) into the published tarball, and upgraded `tools/release/verify-npm-pack.ts` (`bun run pack:verify`) to prove tarball hygiene, `shipwright prove binary --self-test`, `shipwright guard sandbox --hermetic`, `shipwright prove tcb`, `shipwright prove attest` + `--verify`, and packaged Dashboard `/api/frontier/v6–v15` from an isolated `/tmp` directory.
+- **Cloud CI Reliability:** increased the Playwright `beforeAll` hook timeout in `dashboard/services/browser-e2e.test.ts` (`30s` → `90s`) to prevent slow-runner `HookTimeoutError`, and added `git pull --rebase origin main` before `git push` in `.github/workflows/shipwright-docs.yml` to prevent `non-fast-forward` push races.
+- **v14/v15 Telemetry Parity & Landing Page Refresh:** synced `cicProofsChecked` (`lean4-cic-bridge-cli.ts`) and `elfBinariesVerified` (`tcb-kernel-cli.ts`) into `v14-telemetry.json` so `/api/frontier/v14` reports `>= 1` across all 9 metrics after `shipwright prove attest`, and refreshed `website/public/index.html` from `v7.0` to `v15.0`.
+
+---
+
+## [15.0.0] — 2026-12-21
+
+Shipwright **15.0.0** closes the full end-to-end verification loop from **real Lean 4.37.1 (`--trust=0`) compiled kernel ASTs → independent zero-crate Rust CIC verification → hardware Intel CET & hermetic Linux `rlimit`/namespace `seccomp-bpf` enforcement → 67-chain post-quantum `WOTS-SHA256-w16` signed Machine ProofReceipts (`ADR-0040`)**:
+
+### Closed-Loop v15.0 Machine-Verified Autonomy Pillars (`ADR-0040`)
+- **CI & Release Supply-Chain Hardening** ([#9137](https://github.com/sethdford/shipwright/pull/9137)): `.github/workflows/ts-check.yml` and `.github/workflows/release.yml` install Lean 4.37.1 (tarball, zero `curl | sh`) and compile, ELF64-audit (`--forbid-raw-syscalls` on `tcb-kernel-rs`), checksum, and attach all four zero-crate Rust TCB binaries (`dual-kernel-rs`, `binary-verifier-rs`, `sandbox-rs`, `tcb-kernel-rs`).
+- **Live Runtime Enforcement & 28-Stage Showcase** ([#9138](https://github.com/sethdford/shipwright/pull/9138)): first-class `SHIPWRIGHT_SANDBOX_BACKEND=seccomp` wrapping live agent execution inside `sandbox-rs --exec -- env -i ...` with live `--self-test` preflight; `shipwright pcc verify --machine-tcb` adding the 9th gate (`G9_MACHINE_TCB`, keeping `pcc-kernel.ts` strictly `< 250` LOC); and upgraded **28-stage** zero-API-key `shipwright demo`.
+- **Pillar 1 — Closed-Loop Lean 4.37.1 → `ExportCic.lean` → Zero-Crate Rust CIC Bridge** ([#9140](https://github.com/sethdford/shipwright/pull/9140)): compiles `lean/ShipwrightKernel/CicExportable.lean` (`9` decls / `8` constructive TCB theorems + universe-polymorphic `#DEF`) under real `lean --trust=0`, exports its compiled `Lean.Environment` AST via `lean/ShipwrightKernel/ExportCic.lean` (`lean4export` v3.0), and independently re-typechecks every declaration in `native/dual-kernel-rs --cic-check` (`shipwright prove dual-kernel --lean4-bridge`).
+- **Pillar 2 — ELF64 Hardware Intel CET (`IBT`/`SHSTK`) & Hermetic Linux `rlimit`/Namespace `seccomp-bpf` Sandbox** ([#9141](https://github.com/sethdford/shipwright/pull/9141)): `native/binary-verifier-rs` parses ELF64 `PT_GNU_PROPERTY` (`GNU_PROPERTY_X86_FEATURE_1_AND`) for hardware Intel CET `IBT`/`SHSTK`, counts `endbr64` landing pads & ROP gadget density, and enforces `--require-cet`; `native/sandbox-rs --hermetic` (`shipwright guard sandbox --hermetic`) enforces POSIX `setrlimit` (`RLIMIT_CORE=0`, `NOFILE<=1024`, `FSIZE<=256MiB`) and unprivileged `unshare(CLONE_NEWUSER|CLONE_NEWNET)` prior to `seccomp-bpf`.
+- **Pillar 3 — Post-Quantum `WOTS-SHA256-w16` 67-Chain Signed Machine ProofReceipts & `/api/frontier/v15`** ([#9142](https://github.com/sethdford/shipwright/pull/9142)): pure F1 `machine-receipt.ts` + `shipwright prove attest [--out <file>] [--verify <file>] [--json]` cryptographically bind all live v15 machine-level claims into an offline-verifiable, tamper-evident 67-chain `WOTS-SHA256-w16` receipt surfaced at `GET /api/frontier/v15`.
+- **Dashboard Studio UI, README & Starlight Website Refresh**: added live `v13.0–v15.0` Control Plane Studio cards (`dashboard/src/views/frontier-v15.ts`), refreshed `README.md`, `website/src/content/docs/index.mdx`, `llms.txt`, and published the `v14 & v15 Machine-Verified TCB` Starlight guide (`ADR-0040`).
+
+---
+
+## [14.0.0] — 2026-12-21
+
+Shipwright **14.0.0** drops formal verification all the way from **machine-checked Lean 4 dependent-type proofs** down to **compiled ELF64 / x86-64 machine code, Linux kernel `seccomp-bpf` bytecode, and a zero-JS-runtime native Rust TCB (`ADR-0039`)**:
+
+### Six v14.0 Lean 4 & Machine-Level TCB Pillars (`ADR-0039`)
+- **Pillar 1 — Full Dependent-Type (CIC) Kernel Verifier in Zero-Crate Rust** ([#9130](https://github.com/sethdford/shipwright/pull/9130)): upgrades `native/dual-kernel-rs` with `src/cic.rs` (universe algebra, de Bruijn substitution, bounded-fuel WHNF β/δ/ζ, η-conversion, `Prop` proof-irrelevance, incremental declaration-order `verified_env`, `#IND` backdoor rejection, standard-axiom signature enforcement; `15/15` CIC + `27/27` fidelity self-tests, `0` FP/FN).
+- **Pillar 2 — Real Lean 4 Formalization of Shipwright's TCB Kernel** ([#9131](https://github.com/sethdford/shipwright/pull/9131)): `lean/ShipwrightKernel/` proves **25/25** zero-`sorry`, zero-custom-axiom theorems (`FenceToken`, `IfcLattice`, `DroTailCvar`, `LratSoundness`) audited under `lean --trust=0` via `shipwright prove lean`, and upgrades VIR-1 `lowerVirToLean4` to emit real `by omega`-discharged proofs.
+- **Pillar 3 — Bit-Exact `QF_BV` Machine-Word Prover & Bit-Blasted LRAT Synthesizer** ([#9132](https://github.com/sethdford/shipwright/pull/9132)): `shipwright prove bitvec` verifies 5 fixed-width `u32`/`i32`/`u64` overflow/underflow/truncation/shift-UB invariants with live Z3 `QF_BV` alongside a 27-bit (56-clause, 28-step) independently verified Tseitin CNF + RUP LRAT UNSAT certificate.
+- **Pillar 4 — Zero-Crate Rust ELF64 & x86-64 Machine-Code Verifier** ([#9133](https://github.com/sethdford/shipwright/pull/9133)): `native/binary-verifier-rs` (`shipwright prove binary`) parses authoritative ELF64 Program Headers (`PT_DYNAMIC`, `PT_LOAD PF_X`, `PT_GNU_RELRO p_memsz > 0`) and sections with checked arithmetic to enforce PIE, Full RELRO, NX stack, strict W^X, zero `RPATH`/`RUNPATH` (including stripped `e_shnum=0` binaries), 19 forbidden dynamic imports, raw x86-64/aarch64 trap opcode scanning, and deterministic segment+section ELF SHA-256 Merkle roots (`7/7` self-test).
+- **Pillar 5 — Linux Kernel `seccomp-bpf` Machine-Code Sandbox & Z3 `QF_BV` BPF Proof** ([#9134](https://github.com/sethdford/shipwright/pull/9134)): `native/sandbox-rs` (`shipwright guard sandbox`) installs `PR_SET_NO_NEW_PRIVS` + a real 46-instruction x86-64 cBPF filter (+ Landlock when enabled) denying wrong-ABI calls, x32 ABI (`nr >= 0x40000000`), 7 socket domains, and 30 dangerous syscalls (`EPERM`/`KILL_PROCESS`), formally proved leak-free across all 2^96 `(arch, nr, arg0)` bit-vectors by Z3 `QF_BV`.
+- **Pillar 6 — Unified Minimal Zero-Crate Native Rust TCB Kernel** ([#9135](https://github.com/sethdford/shipwright/pull/9135)): `native/tcb-kernel-rs` (`shipwright prove tcb`) mirrors all 4 Lean 4 `ShipwrightKernel` modules completely outside the JS/Bun runtime (`12/12` checks), undergoes pre-execution `binary-verifier-rs --audit --forbid-raw-syscalls` verification, executes strictly inside `sandbox-rs` `seccomp-bpf` (fail-closed without sandbox), and cross-attests bit-for-bit (`selfSha256 === binarySha256`, non-zero).
+- **Control Plane Scorecard & Hostile Red-Team Hardening**: added `GET /api/frontier/v14` (`dashboard/services/v14-machine-verified.ts`), `ADR-0039`, and remediated all **17/17** hostile red-team audit findings with permanent regression coverage (`src/adapters/quality/v14-redteam-regressions.test.ts`).
+
+---
+
+## [13.0.0] — 2026-12-21
+
+Shipwright **13.0.0** integrates **six verified-autonomy breakthroughs from `sethdford/ai-research` `v39.1.0` (`ADR-0038`)**, unifying independent Rust dual-kernel verification, checkable LRAT UNSAT proofs, live Z3 `#probe` non-triviality checking, `B1–B8` unseen-session claim-gate hardening, De Bruijn AST alpha-canonicalization, deterministic AutoSpec-Fix CEGAR witness repair, and exact Wasserstein-1 DRO TailCVaR budget/SLO certification:
+
+### Six v13.0 AI-Research Verified Autonomy Pillars (`ADR-0038`)
+- **Pillar 1 — Pre-Execution Honesty Spec Lock & Live Gate Mutation Harness** (`honesty-kit`, [#9123](https://github.com/sethdford/shipwright/pull/9123)): `shipwright guard lock` enforces L1/L5/L6 SHA-256 + git-commit ordering locks, 100% `prereg-arms` vs `results-verdicts` accountability (zero silent arm drops), and 5-question `CORRECTIONS` ledger validation; `shipwright eval mutate-gates` injects 10 real red-team faults + 2 clean controls into live production gates proving 100% kill rate and 0% FPR.
+- **Pillar 2 — Live Z3 Statement `#probe` & `B1–B8` Unseen-Session Claim Gate** (`verified-claims-pipeline`, [#9124](https://github.com/sethdford/shipwright/pull/9124)): `shipwright spec probe` compiles 3 Z3 `QF_LIA` queries classifying `NON_TRIVIAL`, `VACUOUS`, `TRIVIAL`, `REFUTED`, or fail-closed `NOT_RUN` (`B6`), paired with all 8 unseen-session bypass defenses (`B1–B8`).
+- **Pillar 3 — Zero-Crate Rust Dual-Kernel Verifier & Independent LRAT UNSAT Proof Checker** (`dual-kernel-rs`, `lean4export-fidelity-audit`, `TrieLRAT`, [#9125](https://github.com/sethdford/shipwright/pull/9125)): offline-compiled `std`-only Rust binary (`native/dual-kernel-rs/`, FIPS 180-4 SHA-256 + `27/27` self-test with 0 FP/FN) plus pure F1 Reverse Unit Propagation (RUP) LRAT UNSAT checker and `lean4export` v3.0 auditor (`shipwright prove dual-kernel`).
+- **Pillar 4 — Zero-Dep De Bruijn Pre-Order AST Canonicalizer & Dynamic `invariant_probes`** (`agent-research-oversight`, [#9126](https://github.com/sethdford/shipwright/pull/9126)): lexical De Bruijn indexing + pure helper-extraction beta-reduction (`60`-case multi-domain adversarial fuzzer: `0/30` FPR, `30/30` TPR) plus full-module baseline semantic probes (`shipwright eval probes`).
+- **Pillar 5 — AutoSpec-Fix Deterministic Counterexample Witness Synthesis & CEGAR Hook** (`autospec-fix`, [#9127](https://github.com/sethdford/shipwright/pull/9127)): `shipwright spec repair` synthesizes concrete failing witnesses, minimal contract repair patches, and `### AutoSpec-Fix Counterexample Witnesses` directives injected into `buildCegarRepairDirective`.
+- **Pillar 6 — Exact Wasserstein-1 DRO TailCVaR & Z3 `QF_LRA` Continuous Drift Prover** (`dro-portfolio-lean` Mathlib Remark 6.6 & `RU.lean`, [#9128](https://github.com/sethdford/shipwright/pull/9128)): Rockafellar–Uryasev empirical $\text{CVaR}_\alpha^{\hat{P}_N}(L)$ + Remark 6.6 $+\varepsilon/\alpha$ guarding BATS budgets and progressive canary SLO rollbacks, certified under continuous $\pm\delta$ drift via live Z3 `QF_LRA` (`shipwright canary dro`).
+- **Control Plane Scorecard & Hostile Red-Team Hardening**: added `GET /api/frontier/v13` (`dashboard/services/v13-ai-research.ts`) with full `~/.shipwright/v13-telemetry.json` parity, `ADR-0038`, and independent hostile red-team audit remediation.
+
+---
+
+## [12.1.0] — 2026-12-21
+
+Shipwright **12.1.0** completes **E2E Live Pipeline Wiring, Hostile Red-Team Hardening, and Phase-2 Dead Bash Library Purge** across all five `v12` pillars (`ADR-0037`):
+
+### End-to-End Wiring & Adversarial Hardening
+- **Pillars 1 & 2 Live Fail-Closed Pre-PR Gate** ([#9115](https://github.com/sethdford/shipwright/pull/9115), [#9119](https://github.com/sethdford/shipwright/pull/9119)): wired Specification Satisficing, Pre-Flight/Mid-Run Assurance Envelopes, and Purpose-IFC unconditionally into `runPr` BEFORE `pushBranch` / `createPullRequest` (never bypassed by `--skip-gates`, `--headless`, `--ci`, or daemon config). Added untruncated NUL-delimited `GitPipelineOps.changedFiles()` defeating 32 KB diff-truncation hiding, a single-pass string/comment lexer defeating comment- and string-literal spoofing, hunk-aware C-quoted/binary/deletion/rename diff parsing, and fail-closed validation for unknown IFC labels/sinks, double/multi-URL encoding, protected directories, and negative metrics.
+- **Pillar 3 Live Tournament Anti-Homogenization** ([#9116](https://github.com/sethdford/shipwright/pull/9116), [#9121](https://github.com/sethdford/shipwright/pull/9121)): wired `measureAttemptHomogenization` live into `adaptive.ts` / `tournament.ts` to inject orthogonal `## Anti-Homogenization Re-Seed Directive` briefs into subsequent attempts and expose `homogenization` on `TournamentReport`. Hardened shingling against comment disguises, `https://` URL corruption, inverted operators (`<` vs `>`), and trivial variable renames, and added `--attempts-file <json>` + `--help` to `shipwright route topology`.
+- **Pillar 4 Ouroboros Real Ledger, CVDP, Ratchet & SHA-256 Kernel Lock** ([#9117](https://github.com/sethdford/shipwright/pull/9117), [#9121](https://github.com/sethdford/shipwright/pull/9121)): wired `shipwright evolve-harness ouroboros` to real Run Ledger JSONL mining (`--ledger`), real CVDP verifier auditing (`--verifier-files`, rejecting zero-assertion and comment-spoofed files), real ratchet JSON (`--ratchet-file`), and real FIPS 180-4 SHA-256 kernel integrity locking (`--kernel-lock`) protecting Ouroboros itself, v12 pre-PR gates, and all core governance/arch files against traversal, 4x URL encoding, empty/partial lockfiles, and prototype-key injection.
+- **Pillar 5 Dead Bash Library Purge Phase 2 & Dashboard Telemetry Alignment** ([#9118](https://github.com/sethdford/shipwright/pull/9118), [#9119](https://github.com/sethdford/shipwright/pull/9119)): deleted 9 runtime-unreachable `scripts/lib/*.sh` libraries and 4 orphaned tests (`-5,174` LOC, `-33` arch-baseline entries, `-7` bash-probe entries) and aligned `dashboard/services/v12-singularity.ts` with all live v12 CLI telemetry counters (`ouroborosKernelBlocks`, `topologiesSelected`, `homogenizationReseeds`, `ouroborosCycles`, `ouroborosPromoted`).
+
+---
+
+## [12.0.0] — 2026-12-21
+
+Shipwright **12.0.0** delivers **The Proof-Carrying, Non-Interferent, Causal Engineering Singularity (`ADR-0037`)** — uniting late-2026 computer science, programming-languages, formal-methods, distributed-systems, and software-architecture breakthroughs across six modular pillars on top of 100/100 Zero-Bash pure TypeScript:
+
+### Six v12.0 Frontier Singularity Pillars (`ADR-0037`)
+- **Pillar 1 — Unified Verification IR (`VIR-1`), Contrapuntal Spec Validation & Spec Satisficing Challenger** (`arXiv:2611.02285`, `arXiv:2608.07625`, `arXiv:2610.30059`, `arXiv:2611.16289`, [#9109](https://github.com/sethdford/shipwright/pull/9109)): `shipwright spec vir` compiles requirements once to `VIR-1` and lowers simultaneously to live Z3 `QF_LIA` SMT-LIB2, Lean 4 structures/theorems, TypeScript runtime guards, and Contrapuntal accept/reject boundary tables; `shipwright spec challenge` blocks example-overfitting and missing implicit obligations (idempotency, rollback, fencing, boundary guards) with exit `2`.
+- **Pillar 2 — Purpose-Compiled Information-Flow Non-Interference (IFC) & Pre-Flight Verified Assurance Envelopes** (`arXiv:2610.16414` ICSE 2026, `arXiv:2609.16302`, [#9110](https://github.com/sethdford/shipwright/pull/9110)): `shipwright guard ifc` enforces a 4-level integrity lattice (`untrusted < derived < verifier_endorsed < trusted`) proved `PROVED_NON_INTERFERENT` via live Z3; `shipwright guard envelope` computes Z3-proved (`PROVED_ENVELOPE_SOUND`) pre-flight autonomy bounds (`AUTO_MERGE → DENY`) with monotonic mid-run tightening.
+- **Pillar 3 — Causely OTLP↔AST↔Commit Structural Causal Engine & Semantic AST-CRDT Workspace** (`arXiv:2605.18327`, `arXiv:2608.23740`, [#9111](https://github.com/sethdford/shipwright/pull/9111)): `shipwright sre causal` isolates root-cause commits/modules via counterfactual `do(node)` intervention while suppressing cascading service symptoms; `shipwright merge-train crdt` tracks vector-clock AST-symbol edits, broadcasts live `ContractDelta` updates, and catches cross-agent signature/invariant drift before merge time.
+- **Pillar 4 — Algebraic Effect-Typed Capability Kernel, Offline Time-Travel Replay, Anti-Homogenization Topology & Kernel-Locked Ouroboros Evolver** (`arXiv:2609.13890`, `arXiv:2610.09824`, `arXiv:2611.38501`, [#9112](https://github.com/sethdford/shipwright/pull/9112)): `src/shared/kernel/effect-kernel.ts` + `shipwright replay effect` delivers compile-time capability typing and 100% offline zero-LLM deterministic trace replay; `shipwright route topology` selects minimum-cost collaboration topology and re-seeds homogenized parallel clones; `shipwright evolve-harness ouroboros` proposes bounded, CVDP+ratchet-gated upgrades while cryptographically blocking any mutation inside `IMMUTABLE_KERNEL_PREFIXES`.
+- **Pillar 5 — Dead Legacy Bash Library Purge** ([#9113](https://github.com/sethdford/shipwright/pull/9113)): removed 17 unreachable legacy `scripts/lib/*.sh` helpers and orphaned tests (`-6,172` LOC) and tightened architecture size/probe baselines.
+- **Pillar 6 — Proof & Causal Glass Control Plane API (`GET /api/frontier/v12`)**: serves live telemetry across all eight v12.0 engines from `dashboard/services/v12-singularity.ts`.
+
+---
+
+## [11.1.0] — 2026-12-21
+
+Shipwright **11.1.0** completes the **100% Zero-Bash Command Migration** (`100/100 bash-deleted`, `56 ts-native` = **156 pure TypeScript CLI commands** across 11 DDD bounded contexts, **`0` remaining legacy bash command LOC**), removing **`34,976` lines** of legacy bash command scripts and parity test suites across Waves 7 & 8 ([#9106](https://github.com/sethdford/shipwright/pull/9106), [#9107](https://github.com/sethdford/shipwright/pull/9107)).
+
+### 100/100 Zero-Bash Retirement (Waves 7 & 8)
+- **Wave 7 (`90/100 bash-deleted`, `-11,979` LOC)** ([#9106](https://github.com/sethdford/shipwright/pull/9106)): retired `review-rerun`, `predict`, `vitals`, `optimize`, `triage`, `decompose`, `decide`, `strategic`, `context`, and `docs` (+ their 10 legacy parity suites); cut over `.github/workflows/review-remediation.yml` and `.github/workflows/shipwright-pipeline.yml` to TypeScript CLI.
+- **Wave 8 (`100/100 bash-deleted`, `-22,997` LOC)** ([#9107](https://github.com/sethdford/shipwright/pull/9107)): retired the final 10 legacy bash commands (`discovery`, `checkpoint`, `tracker`, `db`, `intelligence`, `memory`, `cost`, `daemon`, `pipeline`, `loop`) + their 10 legacy parity suites; cut over E2E smoke/system/integration tests and runtime adapters (`tmux-fleet-port.ts`, `process-daemon-worker.ts`, `upgrade.ts`, `session.ts`) to pure TypeScript + durable SQLite/Postgres storage.
+- **Zero Debt Baseline**: **0/0** Biome diagnostics across `1,655` files, **0** F1–F12 architecture violations across all 26 hard-error ast-grep rules, `port:check` pinned at `100/100 bash-deleted` / `0` remaining bash command LOC.
+
+---
+
+## [11.0.0] — 2026-12-21
+
+Shipwright **11.0.0** advances from SE 3.0 into a **Self-Compiling, Verifier-Audited Autonomous Software Factory** (`ADR-0036`), shipping five late-December 2026 engines: **CVDP-Verified Verifier Soundness Auditing** (`shipwright eval audit`), **Neuro-Symbolic Workflow Crystallization & Drift-Guarded Exact Execution** (`shipwright optimize crystallize`), **Repo2Skill-Evo Silent Skill-Rot Detection** (`shipwright rules audit-skills`), **Agentic Symbolic Path Exploration with Live Z3 Witness Synthesis**, and **Cross-Attempt Shared-Blackboard Parallel Teams**.
+
+### Five v11.0 Self-Compiling & Verifier-Audited Pillars (`ADR-0036`)
+- **Pillar 1 — CVDP-Verified Verifier Soundness Auditor** (`arXiv:2612.29579`, [#9100](https://github.com/sethdford/shipwright/pull/9100)): audits test/holdout harnesses fail-closed (`shipwright eval audit`) for vacuous assertions, skipped tests, empty catches, zero-assertion suites, missing negative-path checks, and surviving synthetic mutants (`generateSyntheticMutants`), exiting `3` on unsound verifiers.
+- **Pillar 2 — Neuro-Symbolic Workflow Crystallizer & Advise-Execute-Verify Drift Gate** (`arXiv:2610.33876` + `arXiv:2612.23805`, [#9101](https://github.com/sethdford/shipwright/pull/9101)): `shipwright optimize crystallize` compiles recurring high-reliability trajectories (`support >= 3`, `successRate >= 0.90`) into 0-token deterministic TypeScript playbooks (`--emit-ts`) guarded by precondition and failure-streak drift detection.
+- **Pillar 3 — Repo2Skill-Evo Silent Skill-Rot Detector** (`arXiv:2608.21964`, [#9102](https://github.com/sethdford/shipwright/pull/9102)): `shipwright rules audit-skills` parses `.claude/skills/*/SKILL.md` for concrete file paths, `bun run` scripts, and `shipwright` CLI references, validating them against live repo truth with freshness scores and line-numbered repair hints.
+- **Pillar 4 — Agentic Symbolic Path Explorer** (`arXiv:2611.15596`, [#9103](https://github.com/sethdford/shipwright/pull/9103)): extracts TypeScript `if (...)` guards into `QF_LIA` SMT-LIB2 path constraints negating prior guards, solves concrete witnesses via real `z3 -in` to hit deep nested branches on run 1, and synthesizes minimal `bun:test` regression snippets.
+- **Pillar 5 — Cross-Attempt Shared-Blackboard Parallel Teams** (`arXiv:2611.09798` + `arXiv:2604.03632`, [#9104](https://github.com/sethdford/shipwright/pull/9104)): wired `SharedBlackboard` live into adaptive tournament attempts (`attempts.ts`, `adaptive.ts`) so verified dead-ends, localized files, and witnesses compound across attempts instead of repeating failing traps.
+
+---
+
+## [10.0.0] — 2026-12-21
+
+Shipwright **10.0.0 (SE 3.0)** upgrades the autonomous software factory with **five late-2026 formally verified mediation, provenance-memory, proof-repair, rule-evolution, and semantic-merge engines** (`ADR-0035`), ships the **W2-22 closed-loop isolated worktree eval runner** (`shipwright eval run`, proved live at 100.0% `pass^1`), retires Wave-6 legacy bash scripts (`80/100 bash-deleted`, `-5,251` LOC), adds CI workflow concurrency hygiene, and fixes the live production pipeline progress-marker watchdog.
+
+### Five SE 3.0 Beyond-Frontier Pillars (`ADR-0035`)
+- **Pillar 1 — TAP Formally Verified Tool-Call Reference Monitor** (`arXiv:2612.19882`, [#9094](https://github.com/sethdford/shipwright/pull/9094)): pure F1 harness-side state machine (`reference-monitor.ts`) enforcing `SOP-NO-CREDENTIAL-OR-BYPASS`, `SOP-PROTECTED-PATH`, `SOP-TEST-BEFORE-COMPLETE`, and `SOP-UNTRUSTED-TAINT`, proved sound via live Z3 (`compileMonitorSoundnessSmt2()` → `unsat` / `PROVED_SOP_SOUND`), verified across 200-step adversarial fuzzing (100% CSR), and mounted live into `shipwright mcp-server` (`McpToolGuard`).
+- **Pillar 2 — MemTrace State-Consistent Provenance Memory Graph** (`arXiv:2610.04838`, [#9095](https://github.com/sethdford/shipwright/pull/9095)): anchors every `runLoop` memory trace to live `(path, hash)` digests (`mem-trace.ts`, `GitLoopOps.changedFileHashes`), deterministically evicts traces whenever an anchored file changes or is deleted, and injects explicit stale-eviction warnings into the builder's next iteration prompt.
+- **Pillar 3 — Schwarz Obligation-Local Solver-Aware Proof Repair & Independent Witness Checker** (`arXiv:2608.30803` + `arXiv:2611.28704`, [#9096](https://github.com/sethdford/shipwright/pull/9096)): parses multi-line Z3 `(get-model)` counterexamples (`schwarz-repair.ts`), independently evaluates target invariants against concrete witness bindings with zero trust in the solver (verified live against `z3 -in`), escalates SMT theories (`QF_LIA` → `QF_NIA` → `QF_BV` → `AUFLIA`) on `unknown`/`timeout`, and emits compact obligation-local repair directives.
+- **Pillar 4 — RuleEvolve Eval-Ratcheted Self-Evolving Coding Rules** (`arXiv:2610.00650`, [#9097](https://github.com/sethdford/shipwright/pull/9097)): adds `shipwright rules evolve` (`rule-evolve.ts`, `rule-evolve-cli.ts`) synthesizing guard rules from recurring ledger failures, compressing bloated rules, pruning low-value rules under strict token budgets while preserving `protected: true` safety rules, and failing closed unless paired holdout `eval ratchet` accepts.
+- **Pillar 5 — Pre-Merge Cross-Worker Semantic Merge-Conflict Verifier** (`arXiv:2611.02285` + `arXiv:2605.20563`, [#9098](https://github.com/sethdford/shipwright/pull/9098)): detects `removed_export`, `arity_change`, and `field_removed` contract breaks across 100% textually disjoint worker diffs (`semantic-merge.ts`) and wires them fail-closed into `integrateWorkerPatches` (`clean: false`).
+
+### Closed-Loop Holdout Eval, Wave-6 Retirement & Production Watchdog Hardening
+- **W2-22 Closed-Loop Isolated Worktree Eval Runner** ([#9091](https://github.com/sethdford/shipwright/pull/9091), [#9092](https://github.com/sethdford/shipwright/pull/9092)): `shipwright eval run --manifest <file> --mode <head|agent> --k <N>` executes holdout tasks in isolated git worktrees with symlinked `node_modules` and streams `EvalResults` JSONL directly to `shipwright eval score` & `eval ratchet`.
+- **Wave-6 Legacy Bash Retirement (`80/100 bash-deleted`)** ([#9092](https://github.com/sethdford/shipwright/pull/9092)): retired 10 more legacy bash files (`-5,251` LOC) and tightened `scripts/sw` F7 size baseline to `476` lines ([#9097](https://github.com/sethdford/shipwright/pull/9097)).
+- **Live Pipeline Progress Watchdog & CI Concurrency Hygiene** ([#9090](https://github.com/sethdford/shipwright/pull/9090), [#9093](https://github.com/sethdford/shipwright/pull/9093)): wired `FileProgressMarkerWriter` into `PipelinePorts` so `SHIPWRIGHT-PROGRESS` advances on every succeeded pipeline stage (eliminating false post-build watchdog timeouts), and added `concurrency: { cancel-in-progress: true }` across all 5 core CI workflows.
+
+---
+
+## [9.2.0] — 2026-12-21
+
+Shipwright 9.2.0 upgrades the live autonomous delivery loop (`runLoop` + `runPipeline`) with **4 late-2026 frontier execution & memory engines** (**Probe-and-Resume Execution Critic**, **Cheap AST Explorer + BATS Budget-Aware Test-Time Scaling**, **Trajectory-Informed Context Folding**, and **Run-Ledger Adversarial Critic Rubrics**), ships the **W2-08/W2-09 durable Run Ledger**, **W2-05/W2-06 progress watchdog**, **W2-20 E2E arch ratchet**, **W2-23 git-history holdout eval miner** (`shipwright eval mine`), and retires unproven legacy bash learners (**W2-16**, `-3,627` LOC).
+
+### Frontier Execution & Verification Engines (Live in `runLoop` + `runPipeline`)
+- **Probe-and-Resume Execution Critic & Zero-Diff Diagnostics** ([#9085](https://github.com/sethdford/shipwright/pull/9085)): added F9-validated session continuation (`resumeSessionId` across `TaskSpec`, `AgentSdkRunner`, `CliAgentRunner`, and `privilege-guard.ts`), disposable S₀ + S_cand git worktree forks (`GitProbeForkAdapter`), fail-closed `PROBE_VERDICT_JSON` verification inside the fork (`memoryRef: baseRef`), exact builder session resume with concrete counterexamples on rejection, and explicit zero-diff diagnostic nudges (`buildZeroDiffDiagnostic`).
+- **Cheap AST Explorer + BATS Budget-Aware Test-Time Scaling** ([#9085](https://github.com/sethdford/shipwright/pull/9085)): added pure F1 BATS allocation (`bats-budget.ts`) adapting per-iteration `maxTurns`, `maxBudgetUsd`, and `effort` with live `## Budget & Execution Status (BATS)` prompts, plus two-tier `RepoModelLoopExplorer` (zero-LLM AST/import localization first; cheap read-only `haiku` fallback only when AST finds `< 2` files).
+- **Trajectory-Informed Context Folding & Run-Ledger Adversarial Critic Rubric** ([#9086](https://github.com/sethdford/shipwright/pull/9086)): added O(1) bounded folded working memory (`context-folding.ts`) tracking recent attempts, ruled-out repeating traps, and active constraints across iterations, plus `LedgerCriticRubricAdapter` synthesizing anti-gaming + real Run Ledger failure checks directly into `buildProbeCriticPrompt`.
+
+### Wave-2 Intelligence, Durability & Eval Infrastructure
+- **W2-05/W2-06 Progress Signal & Watchdog** ([#9076](https://github.com/sethdford/shipwright/pull/9076), [#9078](https://github.com/sethdford/shipwright/pull/9078)), **Loop Agent Visibility** ([#9082](https://github.com/sethdford/shipwright/pull/9082)), and **Pipeline Lease Keepalive** ([#9084](https://github.com/sethdford/shipwright/pull/9084)).
+- **W2-08/W2-09 Durable Run Ledger & CI Sync** ([#9079](https://github.com/sethdford/shipwright/pull/9079)): `shipwright ledger`, `DurabilityRunLedger`, date-partitioned `ArchiveRunLedger` with `.restored` sentinel and no-force CI persist.
+- **W2-16 Legacy Bash Learner Retirement** ([#9083](https://github.com/sethdford/shipwright/pull/9083), `-3,627` LOC) & **W2-20 Real-Service E2E Gate Ratchet** ([#9080](https://github.com/sethdford/shipwright/pull/9080)).
+- **W2-23 Git-History Holdout Eval Miner** ([#9087](https://github.com/sethdford/shipwright/pull/9087)): `shipwright eval mine [--repo] [--limit] [--since] [--split] [--out] [--json]` mines historical commits + regression tests into schema-validated `HoldoutManifest` JSON while excluding protected paths.
+
+---
+
+## [9.1.0] — 2026-12-20
+
+Shipwright 9.1.0 normalizes the **11-context DDD agent & CLI capability surface**, expands the governed MCP server to **21 single-purpose tools**, closes every remaining TypeScript pipeline and dashboard stage gap (`deploy`, `validate`, `monitor`, durable cost journaling, 17-stage rail & routes), retires Wave-5 legacy bash scripts (**75/100 `bash-deleted`**), and closes **9 Wave-1a safety, portability, and test-harness issues**.
+
+### Agent Surface, MCP & Pipeline Completeness
+- **11-Context DDD Capability Catalog & 21-Tool MCP Server** ([#9067](https://github.com/sethdford/shipwright/pull/9067)): added `shipwright capabilities [--domain <ctx>] [--mcp] [--side-effects <class>] [--json]` (`sw caps`) indexing all 11 bounded contexts and 66 normalized `<domain> <verb>` capabilities; expanded `shipwright mcp-server` from 5 → **21 governed DDD tools** bound 1-to-1 to the catalog; modernized `scripts/sw --help` and `route_*` command groups.
+- **Real TypeScript `deploy`, `validate`, `monitor` Stages, F5 Durable Cost Journaling & 17-Stage Dashboard Routes** ([#9068](https://github.com/sethdford/shipwright/pull/9068), [#9071](https://github.com/sethdford/shipwright/pull/9071)): replaced TS pipeline stubs with real fail-closed `deploy` (`SHIPWRIGHT_DEPLOY_CMD`), `validate` (smoke check / HEAD sanity), and `monitor` (`evaluateProgressiveCanary` SLO rollback + SMT invariant compilation); replaced bash `sw-cost.sh` writes in `buildPipelinePorts` with F5-compliant `DurabilityCostRecorder` + `cost.recorded` journal events; aligned `dashboard/routes/{alerts,logs}.ts` to all 17 live TS stages.
+- **17-Stage Dashboard Pipeline Rail & Budget Preflight Diagnostics** ([#9062](https://github.com/sethdford/shipwright/pull/9062), [#9063](https://github.com/sethdford/shipwright/pull/9063)): added the 6 missing TS pipeline stages to `pipeline-rail.ts` (Closes `#9060`), checked daily budget before each agent stage, added `budget` failure classification, and raised the live dogfood budget cap on `shipwright-data`.
+
+### Wave-5 Retirement & Wave-1a Hardening
+- **Wave-5 Legacy Bash Retirement (`75/100 bash-deleted`)** ([#9071](https://github.com/sethdford/shipwright/pull/9071)): retired `scripts/sw-recruit.sh`, `scripts/sw-feedback.sh`, and their legacy bash suites (`-3,285` LOC; **25/25 parity suites green**).
+- **Wave-1a Security, Portability & Test-Harness Hardening** ([#9064](https://github.com/sethdford/shipwright/pull/9064), [#9065](https://github.com/sethdford/shipwright/pull/9065), [#9066](https://github.com/sethdford/shipwright/pull/9066), [#9072](https://github.com/sethdford/shipwright/pull/9072)):
+  - Enforced canonical bash suite completion lines across all suites (`#8654`), removed 12 shadowed `assert_pass`/`assert_fail` definitions (fixing **5 real silent-pass suites**) with permanent `TEST-ASSERT` arch check (`#8623`), hardened `test-isolate.sh` & failure logging (`#8655`, `#8666`), and isolated `CURL_HOME`, `NETRC`, and `SSH_AUTH_SOCK` inside `sw_test_gate_scrub` (`#8616`).
+  - Hardened `CODEOWNERS`, D2 transitive dashboard isolation, F6 `createRequire`/`import.meta.require`, and workflow gate-order enforcement (`#8620`, `#8625`).
+  - Closed date/`stat` portability follow-ups with permanent `F11-STAT` arch guard and ISO `±HH:MM` offset support (`#8650`), and hardened docs-sync lock host IDs + restore-path test coverage (`#8672`).
+
+---
+
+## [9.0.1] — 2026-12-20
+
+Shipwright 9.0.1 hardens the **Post-Late-2026-Frontier Autonomous Software Factory (`ADR-0034`)** end-to-end — grounding all 6 v9.0 engines in live telemetry & CLI subcommands, eliminating every Biome warning/info across the entire codebase, fixing the remaining CI bash test regression, and retiring Wave-4 legacy bash scripts to reach **zero F9 bash permission-bypass exemptions**.
+
+### Live v9.0 Wiring, Telemetry & CLIs
+- **Live v9.0 Pipeline, 22-Stage Demo & Dashboard Fixes** ([#9053](https://github.com/sethdford/shipwright/pull/9053)): wired all 6 v9.0 engines into the live autonomous PR stage (`pipeline-stage-v9.ts`), upgraded `shipwright demo` to **22/22 live non-mocked stages**, eliminated the 2-second `/api/roi` HTTP storm and empty white-box flicker in `factory-panels.ts`, made `mountFrontierStudio()` mount v5.0–v9.0 + HITL panels unconditionally, grounded `GET /api/frontier/v9` in real on-disk telemetry (`$HOME/.shipwright/v9-telemetry.json` & `guard-audit.jsonl`), and hardened Playwright Chromium E2E + `pack:verify` checks.
+- **Live Telemetry Persistence & 3 New v9.0 CLI Subcommands** ([#9055](https://github.com/sethdford/shipwright/pull/9055)): persisted live v9 telemetry across `fuzz`, `harness`, and `guard synthesize`, and exposed CLI subcommands for all 3 remaining domain-only v9.0 engines: `shipwright memory graph` (`ExpGraph`), `shipwright trace blame` (counterfactual multi-agent blame + `ToM-SWE`), and `shipwright model-route evolve` (`AlphaEvolve` equivalence).
+
+### Quality, Security & Clean Architecture
+- **CI Bash Test Gate Parity Fix** ([#9054](https://github.com/sethdford/shipwright/pull/9054)): updated `scripts/sw-lib-test-gate-env-test.sh` to recognize F11-safe argv-array test-gate invocations in `sw-loop.sh`.
+- **Literal 0/0 Biome Lint Across All 1,558 Files** ([#9056](https://github.com/sethdford/shipwright/pull/9056)): cleared all remaining Biome `warning` and `info` diagnostics across `src/`, `tools/`, and `dashboard/`, typed all Playwright E2E handlers cleanly, and extracted `runFuzzSelfTest` in `src/contexts/quality/application/fuzz.ts` to keep `runFuzzCommand` under the F7 40-line budget.
+- **Wave-4 Legacy Bash Retirement & Zero F9 Exemptions** ([#9057](https://github.com/sethdford/shipwright/pull/9057)): retired `scripts/sw-status.sh`, `scripts/sw-session.sh`, and `scripts/sw-event-schema-sync.sh` (`-2,495` LOC; **73/100 `bash-deleted`**) and eliminated the final `F9-bash-no-permission-bypass` exemption (`ignores: []`, pinned in `tools/arch/meta.test.ts`).
+
+---
+
+## [9.0.0] — 2026-12-20
+
+Shipwright 9.0 introduces the **Post-Late-2026-Frontier Autonomous Software Factory (`ADR-0034`)** — shipping 6 post-frontier engines derived from late-2026 arXiv research across clean DDD bounded contexts, live Z3 runtime guard synthesis, `GET /api/frontier/v9` Control Plane telemetry + Dashboard UI, and the `v9-post-frontier` Starlight documentation guide.
+
+### Post-Late-2026-Frontier Engines (`ADR-0034`)
+
+- **SWE-Fuzz Autonomous Differential & Coverage-Guided Fuzzer (`arXiv:2612.11350`)** ([#9047](https://github.com/sethdford/shipwright/pull/9047)): `shipwright fuzz <corpus|self-test>` adds deterministic PRNG boundary mutation, branch-coverage tracking, and delta-minimized crash reproducers (`51` `ts-native` CLI commands).
+- **HarnessTax Overhead Profiler & Auto-Pruner (UC Berkeley, Dec 2026)** ([#9048](https://github.com/sethdford/shipwright/pull/9048)): `shipwright harness <audit|prune>` profiles per-gate token/latency overhead vs. marginal defects caught and prunes negative-ROI verification bloat while protecting non-negotiable safety invariants (`52` `ts-native` CLI commands).
+- **Anti-Inflation Code-Invalidated Portable Experience Graph (`ExpGraph`, `arXiv:2608.00017` / `arXiv:2611.03219`)** ([#9049](https://github.com/sethdford/shipwright/pull/9049)): pure F1 `src/contexts/learning/domain/exp-graph.ts` binds learned memories to file SHA-256 hashes, auto-invalidates drifted lessons on code edits, and bounds prompt inflation via decay & eviction.
+- **Machine-Checked Synthesized Runtime Guards (`arXiv:2612.19882` / `Vero`, `arXiv:2608.13522v2`)** ([#9050](https://github.com/sethdford/shipwright/pull/9050)): `shipwright guard synthesize (--contract <policy.json> | --demo)` compiles locked contracts into standalone TypeScript runtime guard modules proved bypass-free via live Z3 QF_LIA (`PROVED_BYPASS_FREE`).
+- **Counterfactual Multi-Agent Credit Assignment (`arXiv:2612.22657`) & Maintainer Mental Modeling (`SWE-Journey` / `ToM-SWE`)** ([#9051](https://github.com/sethdford/shipwright/pull/9051)): pure F1 `src/contexts/observability/domain/counterfactual-blame.ts` walks causal ancestor spans to pinpoint true root causes (responsibility summing to `1.0`) and scores candidate PRs (`0..100`) against learned maintainer taste profiles without repetitive nagging.
+- **Equivalence-Proved Algorithmic Evolution (`AlphaEvolve` / `FrontierOR`, `arXiv:2611.26171`), Live `/api/frontier/v9` & `ADR-0034`**: pure F1 `src/contexts/intelligence/domain/algo-evolve.ts` hard-vetoes any performance rewrite failing differential value + exception parity and selects Pareto-optimal equivalent speedups, paired with `GET /api/frontier/v9`, live Dashboard UI panel, `ADR-0034`, and `v9-post-frontier` Starlight guide.
+
+---
+
+## [8.0.0] — 2026-12-20
+
+Shipwright 8.0 introduces the **Beyond-Late-2026-Frontier Autonomous Software Factory (ADR-0032 & ADR-0033)** — integrating all 5 frontier `ai-research` v16 engines plus 6 post-2026 engines wired directly into the live autonomous pipeline, a 16-stage zero-API-key `shipwright demo`, live `GET /api/frontier/v8` Control Plane telemetry + Dashboard UI, and pure-F1 **Hybrid Post-Quantum Attestations (`hybrid_pq_v1`)**.
+
+### Beyond-Late-2026-Frontier Engines (`ADR-0033`)
+
+- **4-Bucket Executable Spec Faithfulness Gate (`Verus-SpecGym`, `arXiv:2605.26457`)** ([#9035](https://github.com/sethdford/shipwright/pull/9035)): `shipwright spec faithfulness` auto-synthesizes sound/unsound/complete/incomplete probes proving spec semantics match human intent.
+- **5-Layer Proactive Boundary Assurance Stack (`PASAC` / `BAS`, `arXiv:2610.12463`)** ([#9036](https://github.com/sethdford/shipwright/pull/9036)): `shipwright boundary <verify|safe-exit|scope-check>` enforces measured containment, independent signed scope contracts, mandatory safe-exit abstention, and cross-run covert-channel detection.
+- **Selective Step-Level Action Verifier (`SWE-Verifier`, `arXiv:2610.30284`)** ([#9037](https://github.com/sethdford/shipwright/pull/9037)): micro-branches only `< 5%` high-leverage steps (`~1.08×` vs `4.19×` Best-of-N) with a two-stage rubric selector and hard test/boundary vetoes.
+- **SGVR Sub-Goal Milestones & Active Ambiguity Entropy Gate (`arXiv:2612.26814`)** ([#9038](https://github.com/sethdford/shipwright/pull/9038)): `shipwright spec clarity|milestones` gates vague issues with `1–3` ranked clarifying questions and compiles `plan.md` into drift-catching executable milestones.
+- **Third-Generation Multi-PR Release Evolution Campaign Engine (`SWE-EVO`, `arXiv:2512.18470`)** ([#9039](https://github.com/sethdford/shipwright/pull/9039)): `shipwright campaign <plan|verify|rollback>` schedules conflict-free disjoint-path topological waves, verifies inter-PR ABI contracts fail-closed, and plans stacked rollbacks/rebases.
+- **Socratic Trace Compiler + Hybrid Post-Quantum Receipts + `/api/frontier/v8` (`Socratic-SWE`, `arXiv:2606.07412` + Dec 2026 Joint PQC Roadmap)** ([#9040](https://github.com/sethdford/shipwright/pull/9040)): compiles recurring CEGAR/PCC/review failures into ranked micro-regressions (`SOC-NNN`) and signs receipts with pure F1 `hybrid_pq_v1` (`Ed25519` + 67-chain FIPS 180-4 `WOTS-SHA256-w16`).
+
+### `ai-research` v16 Integration (`ADR-0032`), Live Pipeline & Hardening
+
+- **5 Frontier Engines from `sethdford/ai-research`** ([#9030](https://github.com/sethdford/shipwright/pull/9030)–[#9034](https://github.com/sethdford/shipwright/pull/9034)): `CertifiedCascade` (exact Clopper–Pearson UCB), `AutoSpec-Diff` Z3 weakening prover (`shipwright spec diff`), `ProofGlass` multi-hop taint graph, `ProofSquash` minimal review blueprints (`shipwright exception blueprint`), and `SpecGuard Pro` polyglot scanner + OASIS SARIF 2.1.0 (`--sarif`).
+- **Live Pipeline v8.0 Integration, 16-Stage Demo & Dashboard UI** ([#9042](https://github.com/sethdford/shipwright/pull/9042), [#9043](https://github.com/sethdford/shipwright/pull/9043), [#9045](https://github.com/sethdford/shipwright/pull/9045)): live PR stage emits `v8-assurance.json`, `pq-attestation.json`, and `socratic-rules.md`; `shipwright demo` executes 16 live non-mocked proofs; Dashboard renders live `/api/frontier/v8` panel with clean production Biome lint; added dedicated Starlight `v8-beyond-frontier` guide.
+- **Security & Correctness Fixes** ([#9025](https://github.com/sethdford/shipwright/pull/9025)–[#9029](https://github.com/sethdford/shipwright/pull/9029), [#9044](https://github.com/sethdford/shipwright/pull/9044)): CEGAR repair loop, relational & FSM Z3 spec compiler, hardened failure classifier (`#8674`), strict review-model validation (`#8708`), `setsid`/`python3` process-group fallbacks + duplicate test title guard (`#8659`), and safety issues `#8652`/`#8642`/`#8626`/`#8713`.
+
+---
+
+## [7.0.1] — 2026-12-19
+
+Hardening, architecture zero-debt, and legacy bash retirement patch release for the v7.0 autonomous software factory.
+
+### Features & Hardening
+
+- **Closed-Loop v7 Telemetry, Pipeline PCC Auto-Assembly & Control Plane PCC UI** ([#9014](https://github.com/sethdford/shipwright/pull/9014)): `spec`, `satisfix`, `exception`, `shadow`, `pcc`, and `canary` now emit real durability/event telemetry; `shipwright pipeline` auto-assembles and verifies the 8-gate Proof-Carrying Code (`PCC`) bundle; Dashboard Overview renders live v7 Zero-Human-Review & PCC telemetry cards.
+- **Rattle / AnTT `6/6` Live Z3 Theorem Parity** ([#9015](https://github.com/sethdford/shipwright/pull/9015)): extended the Rattle AnTT backend to prove all 6 Z3 theorems including `PCC-001` (`pcc-kernel-no-bypass`).
+- **Zero Dashboard F7 Architecture Debt & `dashboard/server.ts` Decomposition** ([#9016](https://github.com/sethdford/shipwright/pull/9016), [#9021](https://github.com/sethdford/shipwright/pull/9021)): decomposed `dashboard/server.ts` from `2,177 → 284 LOC` across 11 services, closed dead `skip` endpoint (`#8721`), refactored all remaining 10 dashboard files and 32 functions to **0/0 F7 baseline debt across 100% of `src/` + `dashboard/`** (`-1,048` net LOC, gzipped JS `48,295 B / 57,000 B`).
+- **38 Legacy Bash Scripts Retired (`-35,996` Net LOC, `67/100` `bash-deleted`)** ([#9017](https://github.com/sethdford/shipwright/pull/9017), [#9023](https://github.com/sethdford/shipwright/pull/9023)): deleted 38 ported legacy bash scripts + 37 legacy bash test suites across Wave 1 (`27`) and Wave 2 (`11`), implemented full TS `shipwright oversight gate` parity, rewired bash/workflow callers to `./scripts/sw`, and tightened arch & probe baselines.
+- **Audit Debt Gates Closed (`#8816`, `#8818`, `#8823`)** ([#9018](https://github.com/sethdford/shipwright/pull/9018), [#9020](https://github.com/sethdford/shipwright/pull/9020)): added `tools/arch/bash-feature-ratchet.ts` + pinned it in `meta.test.ts`, gated legacy dark-factory hooks behind `SHIPWRIGHT_LEGACY_DARK_FACTORY`, honored `SW_TS_CLI` cleanly, and added `tools/docs/check-switches.ts` to `bun run docs:check`.
+- **Zero-Vulnerability Dependencies & Website/Docs Sweep** ([#9003](https://github.com/sethdford/shipwright/pull/9003), [#9012](https://github.com/sethdford/shipwright/pull/9012), [#9013](https://github.com/sethdford/shipwright/pull/9013), [#9019](https://github.com/sethdford/shipwright/pull/9019), [#9022](https://github.com/sethdford/shipwright/pull/9022)): upgraded Starlight (`0.43.3`), Claude Agent SDK (`0.3.350`), Biome (`2.6.11`), and `dependency-cruiser` (`18.9.1`) with **0 npm audit vulnerabilities** and **0 Biome diagnostics**.
+
+---
+
+## [7.0.0] — 2026-12-19
+
+Shipwright 7.0 introduces the **Zero-Human-Code-Review, Proof-Carrying Autonomous Software Factory (ADR-0031)** across 6 new CLI primitives, a `< 250`-LOC Trusted Computing Base merge kernel verified by a 6th live Z3 theorem (`PCC-001`), a `GET /api/frontier/v7` Control Plane scorecard, and a 10-stage live zero-API-key `shipwright demo`.
+
+### Features
+
+- **Pillar 1 — Intent-to-Formal-Spec Z3 Compiler (`shipwright spec`)** ([#9009](https://github.com/sethdford/shipwright/pull/9009)): compiles Markdown requirements into `REQ-NNN` atoms, generates QF_LIA SMT-LIB2 with `:produce-unsat-cores true`, runs live `z3 -in` to prove satisfiability or report exact contradicting `REQ-NNN` unsat cores (`exit 2`), and surfaces missing security/SLO boundary questions.
+- **Pillar 2 — SatisFix 100% Requirement Traceability Gate (`shipwright satisfix`)** ([#9009](https://github.com/sethdford/shipwright/pull/9009)): enforces 100% `REQ-NNN` binding to passing verification artifacts and scans diffs for satisficing shortcuts (skipped tests, tautological assertions, stubs, deferred throws, lint suppressions).
+- **Pillar 3 — Spec-First Review-by-Exception Policy (`shipwright exception`)** ([#9009](https://github.com/sethdford/shipwright/pull/9009)): classifies diffs into `implementation`, `specification`, `verification_kernel`, and `irreversible_side_effect`, authorizing `zero_human_review` for pure implementation changes while routing spec/TCB/boundary changes to human review.
+- **Pillar 4 — Differential Production-Traffic Shadow Twin & Invariant Miner (`shipwright shadow`)** ([#9010](https://github.com/sethdford/shipwright/pull/9010)): mines endpoint status, JSON key schema, and p99 latency invariants from recorded traffic and replays baseline vs. candidate via F5 `FetchShadowHttpAdapter`, blocking any unintended behavioral drift.
+- **Pillar 5 — Self-Verified `< 250`-LOC Proof-Carrying Merge Kernel (`shipwright pcc`) + Z3 `PCC-001`** ([#9010](https://github.com/sethdford/shipwright/pull/9010)): zero-dependency `246`-LOC TCB kernel verifying all 8 proof gates (`G1_FORMAL_SPEC`–`G8_SIGNED_RECEIPT`), mathematically proved bypass-free by the 6th live Z3 theorem (`PCC-001: pcc-kernel-no-bypass`, `6/6` proved).
+- **Pillar 6 — Progressive Canary Rollout & Auto-Invariant Compiler (`shipwright canary`), `GET /api/frontier/v7`, 10-Stage `shipwright demo`, ADR-0031 & Starlight Guide**: advances verified changes `1% → 10% → 50% → 100%` and automatically rolls back on SLO breach while emitting a permanent `@smt-invariant` + holdout directive.
+
+---
+
+## [6.0.1] — 2026-12-19
+
+### Features & Hardening
+
+- **Zero-Setup Live Showcase (`shipwright demo`)** ([#9007](https://github.com/sethdford/shipwright/pull/9007)): executes 6 live non-mocked v6.0 proofs in ~4 seconds with zero API keys (Z3 `5/5` theorems, PatchGuard `CVE-2007-4559` Z3 exploit witness, RefineAct protected-path block, BFT-SpecGuard deterministic veto, Dim-Factory `auto_merge`, A2A `1.0.0` + MCP `2025-03-26`).
+- **Event-Driven GitHub Webhook → Durable `WorkQueue` Ingestion (`#8825`)** ([#9005](https://github.com/sethdford/shipwright/pull/9005)): pure F1 `github-event-intake.ts`, F2 `enqueueGitHubEvent`, and fail-closed `X-Hub-Signature-256` HMAC-SHA256 `POST /api/webhook/github` with idempotent retry deduplication.
+- **Playwright WCAG 2.1 AA, Mobile Reflow & Budget CI Gate (`#8704`)** ([#9006](https://github.com/sethdford/shipwright/pull/9006)): headless Chromium accessibility/keyboard/reflow/performance checks across Dashboard & Website, fixed a `93px` mobile horizontal overflow on the landing page, and wired `web:no-cdn` + `web:budget` into `website-check.yml`.
+- **Distribution, Packaging & Packaged Dashboard CLI** ([#9001](https://github.com/sethdford/shipwright/pull/9001), [#9004](https://github.com/sethdford/shipwright/pull/9004)): fixed `shipwright dashboard start|stop|status` to launch/stop the packaged server from any directory, added `prepack` dashboard build + `bun run pack:verify` clean-room tarball E2E gate (`2.5 MB`, `0` test/cache leaks), added GitHub Packages (`@sethdford/shipwright-cli`), cross-compiled standalone native binaries (`linux-x64`, `darwin-arm64`, `darwin-x64`), and bundled `dist/cli.js` + `dashboard/` into Homebrew tarballs.
+- **Zero Vulnerabilities & Zero Lint Warnings** ([#8996](https://github.com/sethdford/shipwright/pull/8996), [#9002](https://github.com/sethdford/shipwright/pull/9002)): pinned `css-what@^8.1.0` in `website/` (`0` npm audit vulnerabilities), zeroed all Biome diagnostics (`0/0/0` across `1,274` files), and closed `#8819`, `#8824`, `#8825`, `#8704`, `#8706`, `#8724`, `#8826`, `#8993`, `#8994`, `#8995`.
+
+---
+
+## [6.0.0] — 2026-12-19
+
+Shipwright 6.0 completes the **100/100 TypeScript-on-Bun DDD architecture** (`112` CLI commands, `0` remaining bash commands, `0` baselined AST findings across `26/26` hard-error rules, `0` Biome diagnostics) and ships **5 grounded Beyond-the-Frontier pillars (ADR-0029)** plus **7 formally verified safeguards ported from `sethdford/ai-research` (ADR-0030)**.
+
+### Features
+
+- **v6.0 Grounded Beyond-the-Frontier Pillars (ADR-0029)** ([#8968](https://github.com/sethdford/shipwright/pull/8968)–[#8982](https://github.com/sethdford/shipwright/pull/8982)):
+  - **MGM Cross-Lineage Scaffold Evolution** (`shipwright evolve-harness --mode mgm|hybrid`): persistent archive, reaction-norm mutation, cross-lineage hybridization, and fail-closed cross-backbone transfer gating.
+  - **Automated Neuro-Symbolic Spec Synthesis** (`shipwright prove --synthesize <file.ts>`): pure recursive-descent TS AST analyzer + live Z3 SMT bug-finder emitting counterexamples and executable guards.
+  - **Ephemeral Production-Twin Sandboxes** (`shipwright twin plan|verify|chaos`): live loopback HTTP SaaS/webhook twins with deterministic chaos replay and SLO verification.
+  - **RefineAct Runtime Action Guard & Browser Proof** (`shipwright guard check|simulate|policy`, `shipwright proof browser`): pre-execution safety automaton persisted to `~/.shipwright/guard-audit.jsonl`, wired into live PR receipts alongside SHA-256 browser evidence.
+  - **Dim-Factory Escalation & Grounded SAGE Self-Play** (`shipwright escalate`, `shipwright self-play`): risk-calibrated 30-second Human Decision Briefs and 4-agent adversarial self-play grounded in live RefineAct, Z3, and loopback HTTP twins.
+- **7 Formally Verified Safeguards (ADR-0030)** ([#8983](https://github.com/sethdford/shipwright/pull/8983)–[#8990](https://github.com/sethdford/shipwright/pull/8990)):
+  - **SpecGuard Anti-Vacuity & Spec-Lock** (`shipwright prove --synthesize` / `--spec-lock`): live Z3 precondition SAT checks reject vacuous `@requires`; Spec-Lock blocks weakened `@ensures`, strengthened `@requires`, deleted contracts, and rename escapes.
+  - **PatchGuard-Lean 10-CVE Symbolic Verifier** (`shipwright prove --cve <file.ts>`): live Z3 verification across 10 CVE security-invariant templates distinguishing `vulnerable`, `shallow_bypass`, and `proved_safe` with benign preservation.
+  - **DecisionDiff Silent-Decision Auditor & JADE-1 Claim DAG**: detects undisclosed behavioral mutations (auto-escalating to Dim-Factory `human_brief`) and computes causal Claim DAG blast radius & trust score in PR `ProofReceipt` bodies.
+  - **BFT-SpecGuard Governance Arbiter** (`shipwright guard bft`): enforces asymmetric 1-honest-deterministic-verifier veto overriding correlated LLM peer juries (`N_eff`) and negative-EV slashing economics.
+  - **Kill-First BOED Verification Ladder**: Theorem-9 optimal verification ordering wired into live PR governance with expected savings in `ProofReceipt`.
+  - **BH-FDR Calibration, Automatic MGM Slashing & Queue Stability**: Benjamini–Hochberg step-up multi-variant promotion gate in `evolve-harness`, automatic `-35` fitness slashing for spec-gaming runs, and live `μ > λ` queue stability in `daemon metrics` and `/api/frontier/v6`.
+- **Hardened Trust Boundaries & Formal Presets** ([#8990](https://github.com/sethdford/shipwright/pull/8990), [#8996](https://github.com/sethdford/shipwright/pull/8996)):
+  - Added `BREAKER-001` (circuit-breaker monotonic lockout) and `F10-001` (fenced side-effect at-most-once idempotency) to `shipwright prove --preset all` (`5` live Z3-proved theorems).
+  - Added build-loop deletion & scoped blast-radius guards (`#8950`, `#8993`), hard model-family decorrelation policy (`#8994`), and structural `<UNTRUSTED_DATA>` turn isolation (`#8995`).
+
+### Architecture & CI
+
+- **100/100 TypeScript Port & Zero Debt** ([#8955](https://github.com/sethdford/shipwright/pull/8955)–[#8962](https://github.com/sethdford/shipwright/pull/8962), [#8996](https://github.com/sethdford/shipwright/pull/8996)): completed all 100/100 bash command ports, promoted all 26 ast-grep rules to hard error with `{}` baseline, eliminated all 21 Biome warnings/infos, and parallelized `TypeScript check` CI (`check` + `parity` jobs).
+- **Dashboard v6.0 Control Plane & Security** ([#8978](https://github.com/sethdford/shipwright/pull/8978), [#8987](https://github.com/sethdford/shipwright/pull/8987), [#8989](https://github.com/sethdford/shipwright/pull/8989)): grounded `/api/frontier/v6` telemetry bar (PatchGuard CVEs, BFT vetoes, MGM generation, SAGE rounds, queue stability) and RBAC hardening.
+
+---
+
+## [5.0.0] — 2026-12-19
+
+Shipwright 5.0 delivers **Level 5 AI-Led Autonomous Software Factory** capabilities: neuro-symbolic formal verification (Z3 SMT-LIB2 + optional Anthropic Rattle/AnTT backend & JSON-IPC bridge), closed-loop SRE self-healing, AI Architect spec-code drift detection, an architectural immune system, speculative merge trains with Merkle agent-transcript provenance, anti-gaming worktree scrubbing, live M3 Postgres durability, and 80/100 commands ported to TypeScript.
+
+### Features
+
+- **Neuro-Symbolic Formal Verification (`shipwright prove`)** ([#8935](https://github.com/sethdford/shipwright/pull/8935), [#8941](https://github.com/sethdford/shipwright/pull/8941), ADR-0027, ADR-0028): verifies SMT-LIB2 invariants via live Z3 (`unsat` proofs, exit `2` on counterexamples) and supports optional Anthropic Rattle/AnTT verification (`--backend auto|z3|rattle`) with a process-isolated TypeScript JSON-IPC sidecar bridge and proof-cheating diff audit.
+- **Closed-Loop Autonomous SRE (`shipwright sre` & `/api/sre/trigger`)** ([#8936](https://github.com/sethdford/shipwright/pull/8936), [#8942](https://github.com/sethdford/shipwright/pull/8942)): ingests OTLP/Sentry/PagerDuty/canary alerts, deduplicates and classifies P0–P3 incidents, plans reversible mitigations, and idempotently enqueues P0/P1 remediation intents.
+- **AI Architect & Spec-Code Sync (`shipwright lead`, `spec-sync`)** ([#8937](https://github.com/sethdford/shipwright/pull/8937)): decomposes goals into parallel DAG work packages with ownership and cost budgets and detects bidirectional spec-code drift (exit `2` on drift).
+- **Architectural Immune System (`shipwright immune`)** ([#8938](https://github.com/sethdford/shipwright/pull/8938)): compiles prose policies into `ast-grep` rules + tests and scores repository architectural entropy.
+- **Speculative Merge Train, Merkle Transcript Provenance & Anti-Gaming Worktrees (`shipwright merge-train`)** ([#8939](https://github.com/sethdford/shipwright/pull/8939), [#8942](https://github.com/sethdford/shipwright/pull/8942)): plans bisectable speculative merge batches, commits Merkle roots of agent tool-call transcripts into `ProofReceipt` + PR bodies, and automatically scrubs worktree git history on agent workspace creation.
+- **M3 Postgres Durability, Frontier Control Plane Studio & v5.0 Autonomy Command** ([#8912](https://github.com/sethdford/shipwright/pull/8912), [#8920](https://github.com/sethdford/shipwright/pull/8920), [#8940](https://github.com/sethdford/shipwright/pull/8940)): live Postgres 16 M3 durability, interactive HITL governance & SSE trace streaming, A2A v1.0 task server, Shipwright MCP server, Sigstore keyless OIDC attestations, and the `v5.0 AI-Led Autonomy Command` scorecard.
+- **TypeScript Migration Milestone (`80/100` commands, `51/51` parity-green)** ([#8943](https://github.com/sethdford/shipwright/pull/8943), [#8944](https://github.com/sethdford/shipwright/pull/8944)): ported `heartbeat`, `checkpoint`, and 49 additional commands with full parity suites.
+
+### Architecture & CI
+
+- **Dashboard Monolith Decomposition** ([#8934](https://github.com/sethdford/shipwright/pull/8934), [#8945](https://github.com/sethdford/shipwright/pull/8945)): extracted modular services (`fleet-readers`, `fleet-slices`, `pipeline-detail`, `autonomy-scorecard`, `sre-triggers`, `hitl-control`, `postgres-durability-reader`), cutting `dashboard/server.ts` by 429+ LOC and removing 6 of 7 oversized functions from `tools/arch/arch-baseline.json`.
+- **Live Z3 + Postgres 16 CI Verification**: `.github/workflows/m3-postgres-e2e.yml` installs Z3 and runs live M3 Postgres durability + Frontier v5.0 E2E on `main`.
+
+---
+
 ## [4.1.0] — 2026-11-26
 
 Shipwright 4.1 makes agent output untrusted by default, adds a proof engine (scorecard, learned

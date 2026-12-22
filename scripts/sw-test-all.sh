@@ -89,7 +89,15 @@ mkdir -p "$RESULTS_DIR/logs"
 unset TMUX TMUX_PANE
 export TMUX_TMPDIR="$RESULTS_DIR/tmux"
 mkdir -p "$TMUX_TMPDIR"
-trap 'tmux kill-server 2>/dev/null; rm -rf "$RESULTS_DIR"' EXIT
+_sw_test_all_cleanup() {
+    # Subshells (watchdog, parallel workers) must never delete the parent's RESULTS_DIR.
+    if [[ -n "${BASHPID:-}" && "$BASHPID" != "$$" ]]; then
+        return 0
+    fi
+    tmux kill-server 2>/dev/null || true
+    rm -rf "$RESULTS_DIR"
+}
+trap _sw_test_all_cleanup EXIT
 
 # ─── Discover suites ────────────────────────────────────────────────────────
 # Auto-discovery is the fix for orphaned tests: any scripts/*-test.sh is run,
@@ -123,6 +131,9 @@ run_one() {
     local log="$RESULTS_DIR/logs/$name.log"
     local start end rc dur
 
+    local suite_home="$RESULTS_DIR/home/$name"
+    mkdir -p "$suite_home"
+
     start=$(date +%s)
     # `set -m` puts the suite in its own process group so the watchdog can kill
     # the WHOLE tree. Killing just the suite PID leaves its children running:
@@ -130,13 +141,15 @@ run_one() {
     # those survived for over an hour after the suite was killed, piling up
     # across runs and stealing CPU from later suites.
     set -m
-    bash "$suite" >"$log" 2>&1 &
+    HOME="$suite_home" GIT_CONFIG_GLOBAL=/dev/null bash "$suite" >"$log" 2>&1 &
     local pid=$!
     set +m
     # The watchdog's sleep is killed with it and holds no output pipe: a sleep left behind kept a
     # caller's $(...) or pipe open for the whole timeout after the suite had finished.
     (
-        trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+        trap - EXIT
+        nap=""
+        trap '[[ -n "$nap" ]] && kill "$nap" 2>/dev/null; exit 0' TERM
         sleep "$TIMEOUT" &
         nap=$!
         wait "$nap"
@@ -214,9 +227,17 @@ if [[ $failed -gt 0 || $timedout -gt 0 ]]; then
     if [[ "$fail_log_lines" -gt 0 ]]; then
         while IFS=$'\t' read -r fname fstatus _; do
             [[ "$fstatus" == "PASS" ]] && continue
+            local_log="$RESULTS_DIR/logs/$fname.log"
+            if [[ -s "$local_log" ]]; then
+                fail_lines=$(sed "s/$(printf '\033')\[[0-9;]*m//g" "$local_log" 2>/dev/null | grep -E '^ *✗ |FAIL:' || true)
+                if [[ -n "$fail_lines" ]]; then
+                    printf "\n${RED}${BOLD}── %s failing assertions ──${RESET}\n" "$fname"
+                    printf '%s\n' "$fail_lines" | sed 's/^/    /'
+                fi
+            fi
             printf "\n${RED}${BOLD}━━━ %s (%s) — last %s lines ━━━${RESET}\n" \
                 "$fname" "$fstatus" "$fail_log_lines"
-            tail -n "$fail_log_lines" "$RESULTS_DIR/logs/$fname.log" 2>/dev/null \
+            tail -n "$fail_log_lines" "$local_log" 2>/dev/null \
                 | sed 's/^/    /' || printf "    (no log captured)\n"
         done < "$RESULTS_DIR/results.tsv"
         printf "\n"

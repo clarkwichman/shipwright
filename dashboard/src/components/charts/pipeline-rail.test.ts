@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { renderPipelineSVG, renderDoraGrades } from "./pipeline-rail";
+import { describe, expect, it } from "vitest";
 import type { PipelineInfo } from "../../types/api";
+import { renderDoraGrades, renderPipelineSVG } from "./pipeline-rail";
 
 describe("renderPipelineSVG", () => {
   it("renders SVG for an empty pipeline", () => {
@@ -67,6 +67,26 @@ describe("renderPipelineSVG", () => {
     } as PipelineInfo;
     const svg = renderPipelineSVG(pipeline);
     expect(svg).toContain("stroke-dasharray");
+  });
+
+  it("renders active and done nodes for all six TypeScript-only stages (#9060)", () => {
+    const tsOnly = [
+      { id: "spec_generation", code: "SPC" },
+      { id: "spec_verification", code: "VER" },
+      { id: "audit", code: "AUD" },
+      { id: "proof", code: "PRF" },
+      { id: "steward", code: "STW" },
+      { id: "validate", code: "VAL" },
+    ];
+    for (const { id, code } of tsOnly) {
+      const svg = renderPipelineSVG({
+        stagesDone: ["intake", id],
+        stage: id,
+        status: "running",
+      } as PipelineInfo);
+      expect(svg).toContain(code);
+      expect(svg).toContain("stage-node-active");
+    }
   });
 });
 

@@ -8,6 +8,8 @@ on:
       # Footer.astro imports the CLI version from the root package.json at build time,
       # so a version bump must redeploy the site or the footer shows the old version (#8719).
       - 'package.json'
+      # The landing page reads its stages and gates from these at build time.
+      - 'templates/pipelines/**'
       - '.github/workflows/website.yml'
   workflow_dispatch:
 
@@ -28,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22.23.4' # Astro 7 requires >=22.23.4; keep in step with website-check.yml
           cache: npm

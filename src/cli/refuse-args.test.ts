@@ -1,0 +1,80 @@
+import { describe, expect, test } from "bun:test";
+import type { Command, CommandContext } from "./command";
+import { refuseArgs } from "./refuse-args";
+
+const command = (over: Partial<Command> = {}): Command => ({
+  name: "publish",
+  aliases: [],
+  summary: "",
+  usage: "shipwright publish [--dry-run] [--title TEXT] [--base <ref>]",
+  run: async (args, ctx) => {
+    if (args.includes("--help")) ctx.io.out("  --note <text>   Release note\n  --draft");
+    return 0;
+  },
+  ...over,
+});
+const ctx = { io: { out() {}, err() {} } } as unknown as CommandContext;
+const refuse = (args: string[], over?: Partial<Command>) => refuseArgs(command(over), args, ctx);
+
+describe("refuseArgs", () => {
+  test("refuses a mistyped flag instead of running without it", async () => {
+    expect(await refuse(["--dry-rnu"])).toBe("unknown option --dry-rnu");
+    expect(await refuse(["v1", "--dry-rnu=yes"])).toBe("unknown option --dry-rnu");
+  });
+
+  test("accepts what usage, moreFlags and --help document", async () => {
+    expect(await refuse(["--dry-run", "--title", "x", "--base=main"])).toBeNull();
+    expect(await refuse(["--note", "x", "--draft"])).toBeNull();
+    expect(await refuse(["--quiet"], { moreFlags: ["--quiet"] })).toBeNull();
+    expect(await refuse(["--quiet"])).toBe("unknown option --quiet");
+  });
+
+  test("does not mistake a flag's value for a flag, but checks what follows a switch", async () => {
+    expect(await refuse(["--title", "--not-a-flag"])).toBeNull();
+    expect(await refuse(["--title=x", "--bogus"])).toBe("unknown option --bogus");
+    expect(await refuse(["--dry-run", "--bogus"])).toBe("unknown option --bogus");
+  });
+
+  test("leaves everything after -- and free text alone", async () => {
+    expect(await refuse(["--", "--bogus"])).toBeNull();
+    expect(await refuse(["fix the --bogus flag", "-x"])).toBeNull();
+  });
+
+  test("refuses an unknown first word only when the command lists its subcommands", async () => {
+    expect(await refuse(["nope"])).toBeNull();
+    expect(await refuse(["nope"], { subcommands: ["plan"] })).toBe("unknown argument nope");
+    expect(await refuse(["plan"], { subcommands: ["plan"] })).toBeNull();
+    expect(await refuse([], { subcommands: [] })).toBeNull();
+  });
+
+  test("refuses a value that is not a number where the help says N", async () => {
+    const over = { usage: "shipwright publish [--lines N] [--rate <0..1>] [--samples N,N,...]" };
+    expect(await refuse(["--lines", "abc"], over)).toBe('--lines needs a number, not "abc"');
+    expect(await refuse(["--lines"], over)).toBe('--lines needs a number, not ""');
+    expect(await refuse(["--rate=x"], over)).toBe('--rate needs a number, not "x"');
+    expect(await refuse(["--lines", "3", "--rate", "0.5"], over)).toBeNull();
+    expect(await refuse(["--samples", "1,2"], over)).toBeNull();
+  });
+
+  test("refuses a subcommand without the input it answers from", async () => {
+    const needs = { plan: ["--base|--title"], note: ["<id>", "<text>"] };
+    expect(await refuse(["plan"], { needs })).toContain("plan needs --base or --title");
+    expect(await refuse(["plan", "--base", "main"], { needs })).toBeNull();
+    expect(await refuse(["note", "7"], { needs })).toContain("note needs <text>");
+    expect(await refuse(["note", "7", "--title", "x"], { needs })).toContain("<text>");
+    expect(await refuse(["note", "7", "done"], { needs })).toBeNull();
+    expect(await refuse(["plan", "--help"], { needs })).toBeNull();
+  });
+
+  test("says that a subcommand is not built instead of pretending it ran", async () => {
+    const notBuilt = { sync: "Use git." };
+    expect(await refuse(["sync"], { notBuilt })).toBe(
+      "sync is not built yet, so nothing was done. Use git",
+    );
+  });
+
+  test("leaves help requests and commands that refuse their own arguments alone", async () => {
+    expect(await refuse(["--bogus", "--help"])).toBeNull();
+    expect(await refuse(["--bogus"], { refusesOwnArgs: true })).toBeNull();
+  });
+});

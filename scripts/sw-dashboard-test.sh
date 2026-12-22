@@ -151,7 +151,7 @@ test_server_exports_ws_route() {
 }
 
 test_server_exports_context_efficiency() {
-    assert_file_matches_grep "$SERVER_TS" '/api/context-efficiency' "exports /api/context-efficiency" &&
+    (grep -q '/api/context-efficiency' "$SERVER_TS" "$DASHBOARD_DIR/routes/telemetry.ts" 2>/dev/null) &&
     assert_file_matches_grep "$INDEX_HTML" 'context-efficiency-container' "index.html has context-efficiency container"
 }
 
@@ -237,9 +237,9 @@ echo ""
 
 echo -e "${CYAN}${BOLD}════════════════════════════════════════════════════${RESET}"
 if [[ "$FAIL" -eq 0 ]]; then
-    echo -e "${GREEN}${BOLD}  All ${TOTAL} tests passed ✓${RESET}"
+    echo -e "${GREEN}${BOLD}  All ${TOTAL} tests passed${RESET}"
 else
-    echo -e "${RED}${BOLD}  ${FAIL}/${TOTAL} tests failed${RESET}"
+    echo -e "${RED}${BOLD}  ${FAIL} of ${TOTAL} tests failed${RESET}"
     echo ""
     for f in "${FAILURES[@]}"; do
         echo -e "  ${RED}✗${RESET} $f"

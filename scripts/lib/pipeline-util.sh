@@ -6,8 +6,8 @@ set -euo pipefail
 # Agents run without GitHub credentials (#8614): claude is launched through agent-exec.sh.
 SW_AGENT_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-exec.sh"
 
-# Module guard
-[[ -n "${_MODULE_PIPELINE_UTIL_LOADED:-}" ]] && return 0; _MODULE_PIPELINE_UTIL_LOADED=1
+# shellcheck source=gh-write.sh
+[[ -n "${_MODULE_PIPELINE_UTIL_LOADED:-}" ]] && return 0; _MODULE_PIPELINE_UTIL_LOADED=1; if [[ -f "$(dirname "${BASH_SOURCE[0]}")/gh-write.sh" ]]; then source "$(dirname "${BASH_SOURCE[0]}")/gh-write.sh"; fi
 
 # ─── Defaults (needed if sourced independently) ──────────────────────────────
 SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
@@ -84,11 +84,18 @@ rotate_event_log_if_needed() {
 }
 
 # ─── Goal Compaction for Context ───────────────────────────────────
+_PIPELINE_UTIL_UNTRUSTED="$(dirname "${BASH_SOURCE[0]}")/untrusted.sh"
+# shellcheck source=lib/untrusted.sh
+[[ -f "$_PIPELINE_UTIL_UNTRUSTED" ]] && source "$_PIPELINE_UTIL_UNTRUSTED"
+
 _pipeline_compact_goal() {
     local goal="$1"
     local plan_file="${2:-}"
     local design_file="${3:-}"
     local compact="$goal"
+    if type untrusted_wrap >/dev/null 2>&1; then
+        compact="$(untrusted_wrap "issue title" "$goal")"
+    fi
 
     # Include plan summary (first 20 lines only)
     if [[ -n "$plan_file" && -f "$plan_file" ]]; then
@@ -171,7 +178,7 @@ start_heartbeat() {
     (
         # Exit with the pipeline: a heartbeat whose owner is gone must not run on as an orphan.
         while kill -0 "$owner_pid" 2>/dev/null; do
-            "$SCRIPT_DIR/sw-heartbeat.sh" write "$job_id" \
+            "$SCRIPT_DIR/sw" heartbeat write "$job_id" \
                 --pid $$ \
                 --issue "${ISSUE_NUMBER:-0}" \
                 --stage "${CURRENT_STAGE_ID:-unknown}" \
@@ -187,7 +194,7 @@ stop_heartbeat() {
     if [[ -n "${HEARTBEAT_PID:-}" ]]; then
         kill "$HEARTBEAT_PID" 2>/dev/null || true
         wait "$HEARTBEAT_PID" 2>/dev/null || true
-        "$SCRIPT_DIR/sw-heartbeat.sh" clear "${PIPELINE_NAME:-pipeline-$$}" 2>/dev/null || true
+        "$SCRIPT_DIR/sw" heartbeat clear "${PIPELINE_NAME:-pipeline-$$}" 2>/dev/null || true
         HEARTBEAT_PID=""
     fi
 }
@@ -213,7 +220,7 @@ ci_push_partial_work() {
     fi
 
     # Push branch (create if needed, force to overwrite previous WIP)
-    if ! git push origin "HEAD:refs/heads/$branch" --force 2>/dev/null; then
+    if ! sw_git_push origin "HEAD:refs/heads/$branch" --force 2>/dev/null; then
         warn "git push failed for $branch — remote may be out of sync"
         emit_event "pipeline.push_failed" "branch=$branch"
     fi
@@ -226,7 +233,7 @@ ci_post_stage_event() {
 
     local stage="$1" status="$2" elapsed="${3:-0s}"
     local comment="<!-- SHIPWRIGHT-STAGE: ${stage}:${status}:${elapsed} -->"
-    _timeout "$(_config_get_int "network.gh_timeout" 30 2>/dev/null || echo 30)" gh issue comment "$ISSUE_NUMBER" --body "$comment" 2>/dev/null || true
+    sw_gh_write --timeout "$(_config_get_int "network.gh_timeout" 30 2>/dev/null || echo 30)" issue comment "$ISSUE_NUMBER" --body "$comment" 2>/dev/null || true
 }
 
 # ─── Cleanup on Exit ───────────────────────────────────────────────
@@ -290,7 +297,7 @@ cleanup_on_exit() {
 
     # Update GitHub
     if [[ -n "${ISSUE_NUMBER:-}" && "${GH_AVAILABLE:-false}" == "true" ]]; then
-        if ! _timeout "$(_config_get_int "network.gh_timeout" 30 2>/dev/null || echo 30)" gh issue comment "$ISSUE_NUMBER" --body "⏸️ **Pipeline interrupted** at stage: ${CURRENT_STAGE_ID:-unknown}" 2>/dev/null; then
+        if ! sw_gh_write --timeout "$(_config_get_int "network.gh_timeout" 30 2>/dev/null || echo 30)" issue comment "$ISSUE_NUMBER" --body "⏸️ **Pipeline interrupted** at stage: ${CURRENT_STAGE_ID:-unknown}" 2>/dev/null; then
             warn "gh issue comment failed — status update may not have been posted"
             emit_event "pipeline.comment_failed" "issue=$ISSUE_NUMBER"
         fi

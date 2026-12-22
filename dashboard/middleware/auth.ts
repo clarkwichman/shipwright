@@ -1,6 +1,6 @@
-import { join, extname } from "path";
-import { readFileSync, existsSync, writeFileSync, mkdirSync, renameSync } from "fs";
-import type { Session, AuthMode } from "../types/index.js";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AuthMode, Session } from "../types/index.js";
 import { SESSION_TTL_MS } from "./constants.js";
 
 // Auth Config
@@ -97,7 +97,7 @@ export function saveSessions(): void {
   for (const [id, sess] of sessions) {
     obj[id] = sess;
   }
-  const tmp = SESSIONS_FILE + ".tmp";
+  const tmp = `${SESSIONS_FILE}.tmp`;
   writeFileSync(tmp, JSON.stringify(obj, null, 2));
   renameSync(tmp, SESSIONS_FILE);
 }
@@ -113,23 +113,4 @@ export function isAuthEnabled(): boolean {
   return getAuthMode() !== "none";
 }
 
-export function isPublicRoute(pathname: string): boolean {
-  return (
-    pathname === "/login" ||
-    pathname.startsWith("/auth/") ||
-    pathname === "/api/health" ||
-    pathname === "/api/ws-status" ||
-    pathname === "/api/join" ||
-    pathname.startsWith("/api/join/") ||
-    pathname.startsWith("/api/connect/") ||
-    pathname === "/api/team" ||
-    pathname === "/api/team/activity" ||
-    pathname === "/api/team/invite" ||
-    pathname.startsWith("/api/team/invite/") ||
-    pathname === "/api/claim" ||
-    pathname === "/api/claim/release" ||
-    pathname === "/api/webhook/ci"
-  );
-}
-
-export { SESSION_SECRET, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_PAT, DASHBOARD_REPO };
+export { DASHBOARD_REPO, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_PAT, SESSION_SECRET };

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
-import { existsSync } from "fs";
-import { config } from "./config.js";
+import { existsSync } from "node:fs";
 import type { DaemonEvent } from "../types/index.js";
+import { config } from "./config.js";
 
 let db: Database | null = null;
 
@@ -43,14 +43,14 @@ export function dbQueryEvents(since?: number, limit = 200): DaemonEvent[] {
          FROM events WHERE ts_epoch >= ? ORDER BY ts_epoch DESC LIMIT ?`,
       )
       .all(cutoff, limit) as Array<Record<string, unknown>>;
-    return rows.map((r) => {
+    return rows.reverse().map((r) => {
       const base: DaemonEvent = {
         ts: r.ts as string,
         ts_epoch: r.ts_epoch as number,
         type: r.type as string,
       };
       if (r.job_id)
-        base.issue = parseInt(String(r.job_id).replace(/\D/g, "")) || undefined;
+        base.issue = parseInt(String(r.job_id).replace(/\D/g, ""), 10) || undefined;
       if (r.stage) base.stage = r.stage as string;
       if (r.duration_secs) base.duration_s = r.duration_secs as number;
       if (r.status) base.result = r.status as string;

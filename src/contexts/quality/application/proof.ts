@@ -1,8 +1,8 @@
 import type { AdapterError } from "../../../shared/kernel/ports";
-import { err, ok, type Result } from "../../../shared/kernel/result";
-import { NO_CONFIG, parseProofConfig } from "../domain/proof/config";
+import { ok, type Result } from "../../../shared/kernel/result";
+import { NO_CONFIG, type ProofConfig, parseProofConfig } from "../domain/proof/config";
 import { detectApp } from "../domain/proof/detect";
-import { type ProofPlan, planProof, type WebPlan } from "../domain/proof/plan";
+import { CONFIG_FILE, type ProofPlan, planProof, type WebPlan } from "../domain/proof/plan";
 import { redact, tail } from "../domain/proof/redact";
 import { renderProofSection } from "../domain/proof/render";
 import {
@@ -50,6 +50,21 @@ const START_LOG_INLINE = 2_000;
 const CLI_TIMEOUT_MS = 120_000;
 const EMPTY_PLAN: ProofPlan = { web: null, cli: [], notes: [], problems: [] };
 
+async function loadBaseConfig(
+  ports: ProofPorts,
+  baseRef: string,
+): Promise<{ baseConfig: ProofConfig | undefined; problems: string[] }> {
+  const baseRaw = await ports.repo.baseConfig(baseRef);
+  if (!baseRaw.ok) {
+    return {
+      baseConfig: undefined,
+      problems: [`could not read base ${CONFIG_FILE}: ${baseRaw.error.message}`],
+    };
+  }
+  const parsed = parseProofConfig(baseRaw.value);
+  return { baseConfig: parsed.ok ? parsed.config : NO_CONFIG, problems: [] };
+}
+
 async function makePlan(
   ports: ProofPorts,
   baseRef: string,
@@ -60,13 +75,25 @@ async function makePlan(
   const facts = await ports.repo.facts();
   if (!facts.ok) return facts;
   const changed = await ports.repo.changedFiles(baseRef);
+  const extraProblems: string[] = [];
+  if (!changed.ok)
+    extraProblems.push(`could not determine changed files: ${changed.error.message}`);
+  const changedList = changed.ok ? changed.value : [];
+  let baseConfig: ProofConfig | undefined;
+  if (changedList.includes(CONFIG_FILE)) {
+    const base = await loadBaseConfig(ports, baseRef);
+    baseConfig = base.baseConfig;
+    extraProblems.push(...base.problems);
+  }
   const port = await ports.launcher.freePort();
   return ok(
     planProof({
       config: parsed.ok ? parsed.config : NO_CONFIG,
       configProblems: parsed.ok ? [] : parsed.problems,
+      baseConfig,
+      extraProblems,
       profile: detectApp(facts.value),
-      changed: changed.ok ? changed.value : [],
+      changed: changedList,
       port,
     }),
   );
@@ -149,12 +176,10 @@ async function runCli(
   const texts: Record<string, string> = {};
   for (const [i, run] of plan.cli.entries()) {
     const r = await ports.cli.run(run.argv, CLI_TIMEOUT_MS);
-    const text = redact(
-      tail(
-        `$ ${run.argv.join(" ")}\n${r.stdout}${r.stderr ? `\n${r.stderr}` : ""}\n[exit ${r.exitCode}${r.timedOut ? ", timed out" : ""}]`,
-        LOG_MAX,
-      ),
-    );
+    const stderr = r.stderr ? `\n${r.stderr}` : "";
+    const timedOut = r.timedOut ? ", timed out" : "";
+    const log = `$ ${run.argv.join(" ")}\n${r.stdout}${stderr}\n[exit ${r.exitCode}${timedOut}]`;
+    const text = redact(tail(log, LOG_MAX));
     const transcript = `cli/${i + 1}.txt`;
     await ports.artifacts.write(transcript, text);
     texts[transcript] = text;

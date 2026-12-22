@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { lockTests, materialize, verifyGreen, verifyRed } from "../../contexts/planning";
 import { createTestEnv, type TestEnv } from "../../testing/test-env";
 import { BunProcessRunner } from "../process/bun-process-runner";
@@ -24,10 +24,18 @@ ${TEST_SRC}\`\`\``;
 
 let env: TestEnv;
 let repo: string;
+const PATH_ENV = `${dirname(process.execPath)}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin`;
+const isolatedEnv = (): Readonly<Record<string, string>> => ({
+  PATH: PATH_ENV,
+  HOME: env.home,
+  TMPDIR: join(env.root, "tmp"),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+});
 const git = (...args: string[]) => {
   const r = Bun.spawnSync(
     ["git", "-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", ...args],
-    { cwd: repo },
+    { cwd: repo, env: isolatedEnv() },
   );
   if (r.exitCode !== 0) throw new Error(r.stderr.toString());
 };
@@ -35,6 +43,7 @@ const git = (...args: string[]) => {
 beforeEach(() => {
   env = createTestEnv();
   repo = join(env.root, "repo");
+  mkdirSync(join(env.root, "tmp"), { recursive: true });
   mkdirSync(join(repo, "src"), { recursive: true });
   writeFileSync(join(repo, "src", "other.ts"), "export const x = 1;\n");
   git("init", "-q");
@@ -45,14 +54,22 @@ afterEach(() => env.cleanup());
 
 function ports() {
   const runner = new BunProcessRunner();
+  const childEnv = isolatedEnv();
   return {
     ws: new GitAcceptanceWorkspace(runner, repo),
-    exec: new TestGateExecutor(runner, GATE, repo),
+    exec: new TestGateExecutor(runner, GATE, repo, childEnv),
     artifacts: new NodeArtifactStore(),
   };
 }
 
 describe("acceptance tests on a real repository with bun test", () => {
+  test("a directory named by the test command is not a lockable file", async () => {
+    const { ws } = ports();
+    expect(await ws.isFile("src")).toBe(false);
+    expect(await ws.isFile("src/other.ts")).toBe(true);
+    expect(await ws.isFile("../repo/src/other.ts/..")).toBe(false);
+  });
+
   test("red for the missing feature, locked, then green once implemented; tampering is undone and blocks", async () => {
     const p = ports();
     const manifestPath = join(env.root, "artifacts", "acceptance.json");
@@ -93,6 +110,33 @@ describe("acceptance tests on a real repository with bun test", () => {
     const red = await verifyRed({ manifestPath, testCmd: "bun test", timeoutMs: 60_000 }, p);
     expect(red.ok).toBe(false);
     if (red.kind === "tests") expect(red.runs[0]?.verdict.reason).toBe("test_broken");
+  }, 120_000);
+
+  test("gitignored conftest.py enters diffSince and blocks verifyGreen (#8792)", async () => {
+    const p = ports();
+    const manifestPath = join(env.root, "artifacts", "acceptance.json");
+    const lockPath = join(env.root, "artifacts", "acceptance-lock.json");
+    const opts = { manifestPath, testCmd: "bun test", timeoutMs: 60_000 };
+    expect((await materialize(ANSWER, manifestPath, p)).ok).toBe(true);
+    git("add", "--", PATH);
+    git("commit", "-qm", "test: acceptance");
+    expect((await lockTests({ ...opts, lockPath }, p)).ok).toBe(true);
+
+    writeFileSync(
+      join(repo, "src", "slug.ts"),
+      'export const slugify = (s: string) => s.toLowerCase().split(" ").join("-");\n',
+    );
+    writeFileSync(join(repo, ".gitignore"), "conftest.py\n");
+    writeFileSync(join(repo, "conftest.py"), "def pytest_runtest_makereport(): pass\n");
+    const g = await verifyGreen({ lockPath, timeoutMs: 60_000, integrity: "enforce" }, p);
+    expect(g.ok).toBe(false);
+    expect(g.violations).toContainEqual(
+      expect.objectContaining({
+        rule: "test_config_changed",
+        severity: "block",
+        path: "conftest.py",
+      }),
+    );
   }, 120_000);
 
   test("writes stay inside the repository and never overwrite", async () => {

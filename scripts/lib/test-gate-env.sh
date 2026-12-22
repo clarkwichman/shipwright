@@ -160,11 +160,14 @@ sw_test_gate_scrub() {
         return 1
     fi
     export SHIPWRIGHT_IN_TEST_GATE=1
+    export CURL_HOME=/nonexistent/sw-no-curl-home \
+        NETRC=/nonexistent/sw-no-netrc \
+        SSH_AUTH_SOCK=""
     unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
     # The pipeline's own run state is not the project's: a suite that inherits ARTIFACTS_DIR writes into
     # the trusted checkout (read-only under the jail), and SW_REQUIRE_CI or ISSUE_NUMBER change what
     # the code under test does. Tests see the environment they see on a developer machine.
-    unset ARTIFACTS_DIR ISSUE_NUMBER ISSUE_LABELS COMPLETED_STAGES PIPELINE_JOB_ID SHIPWRIGHT_PIPELINE_ID \
+    unset ARTIFACTS_DIR PIPELINE_CONTROL_DIR ISSUE_NUMBER ISSUE_LABELS COMPLETED_STAGES PIPELINE_JOB_ID SHIPWRIGHT_PIPELINE_ID \
         PIPELINE_ATTEMPTS PREDICTED_COST PREDICTED_ITERATIONS SW_TG_LOCKED_TESTS SW_REQUIRE_CI \
         CLAUDE_MODEL EFFORT_LEVEL_OVERRIDE FALLBACK_MODEL_OVERRIDE
     # Every PIPELINE_* and SW_LOOP_* variable is run state too: PIPELINE_FALLBACK_MODEL adds
@@ -208,6 +211,25 @@ sw_test_gate_run() {
     f=$(mktemp "$dir/sw-test-cmd.XXXXXX") || return 1
     printf '%s\n' "$cmd" > "$f" || { rm -f "$f"; return 1; }
     sw_test_gate_env bash "$f" "$@" || rc=$?
+    rm -f "$f"
+    return "$rc"
+}
+
+# sw_test_gate_run_timeout SECS CMD [args...] — like sw_test_gate_run with a timeout wrapper.
+sw_test_gate_run_timeout() {
+    local secs="$1" cmd="$2" f rc=0
+    shift 2
+    local dir="${TMPDIR:-/tmp}"
+    [[ -n "${SW_TEST_JAIL:-}" && -d "${SW_TEST_JAIL%/repo}/tmp" ]] && dir="${SW_TEST_JAIL%/repo}/tmp"
+    f=$(mktemp "$dir/sw-test-cmd.XXXXXX") || return 1
+    printf '%s\n' "$cmd" > "$f" || { rm -f "$f"; return 1; }
+    if command -v timeout >/dev/null 2>&1; then
+        sw_test_gate_env timeout "$secs" bash "$f" "$@" || rc=$?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        sw_test_gate_env gtimeout "$secs" bash "$f" "$@" || rc=$?
+    else
+        sw_test_gate_env perl -e 'alarm shift; exec @ARGV' "$secs" bash "$f" "$@" || rc=$?
+    fi
     rm -f "$f"
     return "$rc"
 }

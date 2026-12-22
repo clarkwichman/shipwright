@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { byCodeUnit } from "../../shared/kernel/order";
 
 const run = promisify(execFile);
 
@@ -33,9 +34,12 @@ export async function readProjectMemory(
 export function capMemory(text: string): string {
   if (Buffer.byteLength(text) <= PROJECT_MEMORY_CAP_BYTES) return text;
   const keep = PROJECT_MEMORY_CAP_BYTES - Buffer.byteLength(TRUNCATED_MARKER);
-  let body = Buffer.from(text).subarray(0, keep).toString("utf8");
-  // A cut inside a multi-byte character decodes to U+FFFD (3 bytes): drop trailing characters until the body fits.
-  while (Buffer.byteLength(body) > keep) body = body.slice(0, -1);
+  const buf = Buffer.from(text);
+  let end = keep;
+  // Back up over UTF-8 continuation bytes so a cut never lands mid-character (avoids U+FFFD).
+  while (end > 0 && ((buf[end] ?? 0) & 0xc0) === 0x80) end--;
+  let body = buf.subarray(0, end).toString("utf8");
+  while (body.endsWith("\uFFFD") || Buffer.byteLength(body) > keep) body = body.slice(0, -1);
   return `${body}${TRUNCATED_MARKER}`;
 }
 
@@ -51,7 +55,9 @@ async function fromWorkingTree(cwd: string): Promise<string> {
   }
   let rules: string[] = [];
   try {
-    rules = (await readdir(join(cwd, ".claude/rules"))).filter((f) => f.endsWith(".md")).sort();
+    rules = (await readdir(join(cwd, ".claude/rules")))
+      .filter((f) => f.endsWith(".md"))
+      .sort(byCodeUnit);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
@@ -91,7 +97,7 @@ async function fromRef(cwd: string, ref: string): Promise<string> {
   });
   const names = new Set(stdout.split("\n").filter((f) => f !== ""));
   // Top level only, like the working-tree read and the bash path: nested rule files are not loaded.
-  const rules = [...names].filter((f) => /^\.claude\/rules\/[^/]*\.md$/.test(f)).sort();
+  const rules = [...names].filter((f) => /^\.claude\/rules\/[^/]*\.md$/.test(f)).sort(byCodeUnit);
   const parts: string[] = [];
   for (const rel of [...FIXED_FILES.filter((f) => names.has(f)), ...rules]) {
     const { stdout: body } = await run("git", ["show", `${commit}:${rel}`], {

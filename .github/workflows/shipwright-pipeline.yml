@@ -55,8 +55,36 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────────
   # Stage 1: Triage — vet the issue and determine delivery strategy
   # ────────────────────────────────────────────────────────────────────────────
-  triage:
+  # A closed issue is done or dropped: never spend an agent run on it (#9060 runs 3-6 did). The run
+  # ends green with a notice, so auto-retry does not re-dispatch it; an unreadable state fails closed.
+  open-check:
     if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      open: ${{ steps.state.outputs.open }}
+    env:
+      ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Refuse closed issues
+        id: state
+        run: |
+          if ! STATE=$(gh issue view "$ISSUE_NUMBER" --json state --jq .state); then
+            echo "::error::cannot read the state of #$ISSUE_NUMBER; not starting a pipeline"
+            exit 1
+          fi
+          if [ "$STATE" != "OPEN" ]; then
+            echo "::notice::issue #$ISSUE_NUMBER is closed; not starting a pipeline (reopen it to run)"
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "open=true" >> "$GITHUB_OUTPUT"
+
+  triage:
+    needs: open-check
+    if: github.event_name == 'workflow_dispatch' && needs.open-check.outputs.open == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -285,14 +313,14 @@ jobs:
           RISK_LEVEL="unknown"
           RISK_SCORE="0"
 
-          if [[ -f "./scripts/sw-predictive.sh" ]]; then
-            RISK_OUTPUT=$(bash ./scripts/sw-predictive.sh risk --issue "$ISSUE_NUMBER" --json 2>/dev/null || echo "{}")
-            RISK_LEVEL=$(echo "$RISK_OUTPUT" | jq -r '.risk_level // "unknown"' 2>/dev/null || echo "unknown")
+          if [[ -f "./src/cli.ts" ]] && command -v bun >/dev/null 2>&1; then
+            RISK_OUTPUT=$(bun ./src/cli.ts predict risk --issue "$ISSUE_NUMBER" --json 2>/dev/null || echo "{}")
+            RISK_LEVEL=$(echo "$RISK_OUTPUT" | jq -r '.level // "unknown"' 2>/dev/null || echo "unknown")
             RISK_SCORE=$(echo "$RISK_OUTPUT" | jq -r '.risk_score // "0"' 2>/dev/null || echo "0")
 
             echo "Risk assessment: level=$RISK_LEVEL score=$RISK_SCORE"
           else
-            echo "Predictive script not found — skipping risk assessment"
+            echo "Predictive CLI not available — skipping risk assessment"
           fi
 
           # Values come from LLM JSON influenced by issue text: allowlist before
@@ -479,15 +507,16 @@ jobs:
 
       - name: Restore persistent state
         # Merge-safe restore/persist: scripts/ci/state-sync.sh (concurrent runs no longer erase each other's costs).
-        run: scripts/ci/state-sync.sh restore
+        run: scripts/ci/state-sync.sh restore ledger
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y tmux jq
+          sudo apt-get install -y --no-install-recommends tmux jq z3
+          z3 --version
 
       # Bun runs the TypeScript commands the bash pipeline calls: the governance brief and review checklist
-      # (ADR-0010) and the failure classifier (W2-04). Without it they fall back or are skipped.
+      # (ADR-0010), failure classifier (W2-04), progress verdict (W2-05), and run ledger (W2-08/W2-09).
       # Same pin as test.yml and ts-check.yml; bun.lock is the only root lockfile (#8647).
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -509,6 +538,25 @@ jobs:
         run: |
           npm link
 
+      - name: Record run_started in run ledger (W2-09)
+        run: |
+          RUN_ID="${GITHUB_RUN_ID:-unknown}"
+          ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
+          ISSUE_JSON="null"
+          if [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+            ISSUE_JSON="$ISSUE_NUMBER"
+          fi
+          PAYLOAD=$(jq -cn \
+            --arg repo "${GITHUB_REPOSITORY:-unknown}" \
+            --argjson issue "$ISSUE_JSON" \
+            --arg template "${TEMPLATE:-standard}" \
+            --arg machine "${RUNNER_NAME:-github-actions}" \
+            --arg mode "M2" \
+            '{repo: $repo, issue: $issue, template: $template, machine: $machine, mode: $mode, policyVersions: {routing: "routing-v1", classifier: "failure-v1", progress: "progress-v1"}}')
+          if ! shipwright ledger append --run-id "$RUN_ID" --fence-epoch "$ATTEMPT" --type run_started --scope shared --data "$PAYLOAD"; then
+            echo "::warning::run ledger run_started append failed for run ${RUN_ID}; continuing (readers treat missing entries as missing data)"
+          fi
+
       - name: Pre-flight auth check
         run: |
           # The sandbox comes first: a sandbox failure is not an auth failure (#8614 review).
@@ -517,7 +565,7 @@ jobs:
             exit 1
           fi
           echo "Verifying Claude Code authentication..."
-          if scripts/lib/agent-exec.sh claude -p "Reply with exactly: AUTH_OK" --max-turns 1 2>/tmp/auth-check-err.log | grep -q "AUTH_OK"; then
+          if scripts/lib/agent-exec.sh claude -p "Reply with exactly: AUTH_OK" --max-turns 1 2>/tmp/auth-check-err.log | grep "AUTH_OK" >/dev/null; then
             echo "Claude Code authentication verified"
           else
             echo "::error::Claude Code authentication failed — check CLAUDE_CODE_OAUTH_TOKEN secret"
@@ -539,14 +587,14 @@ jobs:
       - name: Check for partial work branch
         run: |
           BRANCH="shipwright/issue-${ISSUE_NUMBER}"
-          if git ls-remote --heads origin "$BRANCH" 2>/dev/null | grep -q "$BRANCH"; then
+          if git ls-remote --heads origin "$BRANCH" 2>/dev/null | grep "$BRANCH" >/dev/null; then
             echo "Found partial work branch: $BRANCH"
             git fetch origin "$BRANCH" 2>/dev/null || true
 
             # Check if branch is polluted with API error artifacts
             LAST_MSG=$(git log -1 --format='%s' "origin/$BRANCH" 2>/dev/null || echo "")
             BRANCH_CONTENT=$(git log -5 --format='%s' "origin/$BRANCH" 2>/dev/null || echo "")
-            if echo "$BRANCH_CONTENT" | grep -qiE 'Invalid API key|authentication_error|API key expired'; then
+            if echo "$BRANCH_CONTENT" | grep -iE 'Invalid API key|authentication_error|API key expired' >/dev/null; then
               echo "WARNING: Partial work branch appears polluted with API errors — deleting and starting fresh"
               git push origin --delete "$BRANCH" 2>/dev/null || true
             else
@@ -755,11 +803,25 @@ jobs:
             PIPELINE_ARGS+=(--completed-stages "$COMPLETED_STAGES")
           fi
 
-          # Heartbeat: post progress marker every 10 minutes so watchdog knows we're alive
-          (while true; do
-            sleep 600
-            gh issue comment "$ISSUE_NUMBER" --body "<!-- SHIPWRIGHT-HEARTBEAT: $(date -u +%Y-%m-%dT%H:%M:%SZ):running -->" 2>/dev/null || true
-          done) &
+          # Progress comment (W2-06, #8570, #8594): one comment, edited every 10 minutes. The marker
+          # is run-scoped and holds the time of the last test movement. The alive line is a timer only.
+          export PROGRESS_LAST_FILE="$RUNNER_TEMP/progress.last"
+          export PROGRESS_MARKER_FILE="$RUNNER_TEMP/progress.marker"
+          (
+            COMMENT_ID=""
+            while true; do
+              sleep 600
+              MARKER=$(cat "$PROGRESS_MARKER_FILE" 2>/dev/null || echo "<!-- SHIPWRIGHT-PROGRESS: ${GITHUB_RUN_ID} none verdict=unknown -->")
+              BODY="$MARKER"$'\n'"<!-- SHIPWRIGHT-ALIVE: $(date -u +%Y-%m-%dT%H:%M:%SZ) -->"
+              if [[ -z "$COMMENT_ID" ]]; then
+                COMMENT_ID=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" -f body="$BODY" --jq '.id') \
+                  || echo "::warning::progress comment could not be created"
+              else
+                gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" -f body="$BODY" >/dev/null \
+                  || echo "::warning::progress comment could not be updated"
+              fi
+            done
+          ) &
           HEARTBEAT_PID=$!
 
           shipwright pipeline start "${PIPELINE_ARGS[@]}" 2>&1 | tee /tmp/pipeline.log
@@ -792,8 +854,8 @@ jobs:
           HEALTH_SCORE="N/A"
           HEALTH_VERDICT="unknown"
 
-          if [[ -f "./scripts/sw-pipeline-vitals.sh" ]]; then
-            VITALS_OUTPUT=$(bash ./scripts/sw-pipeline-vitals.sh --issue "$ISSUE_NUMBER" --json 2>/dev/null || echo "{}")
+          if [[ -x "./scripts/sw" ]]; then
+            VITALS_OUTPUT=$(./scripts/sw vitals --issue "$ISSUE_NUMBER" --json 2>/dev/null || echo "{}")
             HEALTH_SCORE=$(echo "$VITALS_OUTPUT" | jq -r '.health_score // "N/A"' 2>/dev/null || echo "N/A")
             HEALTH_VERDICT=$(echo "$VITALS_OUTPUT" | jq -r '.verdict // "unknown"' 2>/dev/null || echo "unknown")
 
@@ -823,7 +885,7 @@ jobs:
           # Gatekeeper: state file is the source of truth
           # If exit_code is empty/unreliable, use the state file
           if [[ -z "$EXIT_CODE" ]]; then
-            if [[ "$STATE_STATUS" == "complete" ]]; then
+            if [[ "$STATE_STATUS" == "complete" ]] || [[ "$STATE_STATUS" == "idle" && -f ".claude/pipeline-artifacts/proof-receipt.json" ]]; then
               EXIT_CODE="0"
             else
               EXIT_CODE="1"
@@ -872,8 +934,12 @@ jobs:
 
           if [[ "$EXIT_CODE" == "0" ]]; then
             # --- Success comment ---
+            HEADLINE="✅ **Pipeline Completed Successfully**"
+            if [[ "$STATE_STATUS" == "waiting_approval" ]]; then
+              HEADLINE="⏸ **Waiting for a person** at stage \`${LAST_STAGE:-unknown}\`. If that is \`merge\`, the pull request says why."
+            fi
             gh issue comment "$ISSUE_NUMBER" --body "$(cat <<EOF
-          ✅ **Pipeline Completed Successfully**
+          ${HEADLINE}
 
           ${STAGE_TIMELINE}
 
@@ -891,14 +957,16 @@ jobs:
             LOG_TAIL=""
             if [[ -f /tmp/pipeline.log ]]; then
               LOG_TAIL=$(tail -20 /tmp/pipeline.log 2>/dev/null || echo "")
-              if echo "$LOG_TAIL" | grep -qi "test.*fail\|assertion.*fail\|FAIL\|jest\|pytest"; then
-                ERROR_TYPE="test_failure"
-              elif echo "$LOG_TAIL" | grep -qi "build.*error\|compile.*error\|syntax.*error\|tsc"; then
-                ERROR_TYPE="build_error"
-              elif echo "$LOG_TAIL" | grep -qi "timeout\|timed out\|exceeded.*time"; then
+              if echo "$LOG_TAIL" | grep -E "LOOP BUDGET_EXHAUSTED|Budget exhausted|budget_exhausted" >/dev/null; then
+                ERROR_TYPE="budget_exhausted"
+              elif echo "$LOG_TAIL" | grep -iE "timeout|timed out|exceeded.*time" >/dev/null; then
                 ERROR_TYPE="timeout"
-              elif echo "$LOG_TAIL" | grep -qi "rate.*limit\|quota\|429\|503\|ECONNREFUSED"; then
+              elif echo "$LOG_TAIL" | grep -iE "rate.*limit|quota|429|503|ECONNREFUSED" >/dev/null; then
                 ERROR_TYPE="infra"
+              elif echo "$LOG_TAIL" | grep -iE "build.*error|compile.*error|syntax.*error|tsc" >/dev/null; then
+                ERROR_TYPE="build_error"
+              elif echo "$LOG_TAIL" | grep -E "test.*fail|assertion.*fail|\bFAIL\b|jest|pytest|vitest" >/dev/null; then
+                ERROR_TYPE="test_failure"
               fi
             fi
 
@@ -951,11 +1019,28 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+      - name: Record outcome in run ledger (W2-09)
+        if: always() && steps.claim_check.outputs.skip != 'true'
+        env:
+          EXIT_CODE: ${{ steps.pipeline.outputs.exit_code }}
+          PR_NUMBER: ${{ steps.pipeline.outputs.pr_number }}
+        run: |
+          RUN_ID="${GITHUB_RUN_ID:-unknown}"
+          ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
+          STATUS="failed"
+          if [[ "${EXIT_CODE:-1}" == "0" ]]; then STATUS="succeeded"; fi
+          PR_JSON="null"
+          if [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then PR_JSON="$PR_NUMBER"; fi
+          PAYLOAD=$(jq -cn --arg status "$STATUS" --argjson pr "$PR_JSON" '{status: $status, prNumber: $pr}')
+          if ! shipwright ledger append --run-id "$RUN_ID" --fence-epoch "$ATTEMPT" --type outcome --scope shared --data "$PAYLOAD"; then
+            echo "::warning::run ledger outcome append failed for run ${RUN_ID}; readers treat missing entries as missing data"
+          fi
+
       - name: Persist state to shipwright-data branch
         if: always() && steps.claim_check.outputs.skip != 'true'
         # Never fails the job: a state write that loses every push race is a warning, not a failed run.
         continue-on-error: true
-        run: scripts/ci/state-sync.sh persist pipeline
+        run: scripts/ci/state-sync.sh persist pipeline ledger
 
       - name: Notify dashboard — pipeline result
         if: always() && steps.claim_check.outputs.skip != 'true'

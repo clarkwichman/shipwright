@@ -1,16 +1,18 @@
 // Machines tab - machine grid, health checks, worker management
 
-import { store } from "../core/state";
-import { escapeHtml } from "../core/helpers";
-import { icon } from "../design/icons";
 import {
+  confirmMachineRemove,
+  machineHealthCheckAction,
   setupMachinesModals,
   updateWorkerCount,
-  machineHealthCheckAction,
-  confirmMachineRemove,
 } from "../components/modal";
 import * as api from "../core/api";
-import type { FleetState, View, MachineInfo, JoinToken } from "../types/api";
+import { escapeHtml } from "../core/helpers";
+import { store } from "../core/state";
+import { icon } from "../design/icons";
+import type { FleetState, JoinToken, MachineInfo, View } from "../types/api";
+
+let modalsSetup = false;
 
 function fetchMachinesTab(): void {
   api
@@ -23,7 +25,8 @@ function fetchMachinesTab(): void {
 
   api
     .fetchJoinTokens()
-    .then(({ tokens }) => {
+    .then((res) => {
+      const tokens = Array.isArray(res) ? res : (res?.tokens ?? []);
       store.set("joinTokensCache", tokens);
       renderJoinTokens(tokens);
     })
@@ -32,7 +35,9 @@ function fetchMachinesTab(): void {
 
 function renderMachinesTab(machines: MachineInfo[]): void {
   const summaryEl = document.getElementById("machines-summary");
-  const gridEl = document.getElementById("machines-grid");
+  const gridEl =
+    document.getElementById("machines-tab-grid") ||
+    document.getElementById("machines-grid");
   if (!summaryEl || !gridEl) return;
 
   summaryEl.innerHTML = renderMachineSummary(machines);
@@ -95,10 +100,10 @@ function renderMachineCard(machine: MachineInfo): string {
   const lastHbAge = health.last_heartbeat_s_ago;
   let lastHbText = "\u2014";
   if (typeof lastHbAge === "number" && lastHbAge < 9999) {
-    if (lastHbAge < 60) lastHbText = lastHbAge + "s ago";
+    if (lastHbAge < 60) lastHbText = `${lastHbAge}s ago`;
     else if (lastHbAge < 3600)
-      lastHbText = Math.floor(lastHbAge / 60) + "m ago";
-    else lastHbText = Math.floor(lastHbAge / 3600) + "h ago";
+      lastHbText = `${Math.floor(lastHbAge / 60)}m ago`;
+    else lastHbText = `${Math.floor(lastHbAge / 3600)}h ago`;
   }
 
   return (
@@ -151,7 +156,10 @@ function renderJoinTokens(tokens: JoinToken[]): void {
 
 export const machinesView: View = {
   init() {
-    setupMachinesModals();
+    if (!modalsSetup) {
+      setupMachinesModals();
+      modalsSetup = true;
+    }
     fetchMachinesTab();
   },
   render(_data: FleetState) {

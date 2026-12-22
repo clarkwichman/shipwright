@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { store } from "../core/state";
 import type { FleetState } from "../types/api";
 
@@ -69,7 +69,7 @@ function cleanupOverviewDOM(): void {
     "machines-section",
     "machines-grid",
   ];
-  ids.forEach((id) => document.getElementById(id)?.remove());
+  ids.forEach((id) => { document.getElementById(id)?.remove(); });
 }
 
 function emptyFleetState(): FleetState {
@@ -90,7 +90,7 @@ function emptyFleetState(): FleetState {
     agents: [],
     machines: [],
     cost: { today_spent: 0, daily_budget: 0, pct_used: 0 },
-    dora: {} as any,
+    dora: {} as FleetState["dora"],
   };
 }
 
@@ -117,7 +117,7 @@ describe("OverviewView", () => {
     overviewView.render(data);
     const container = document.getElementById("active-pipelines");
     expect(container).toBeTruthy();
-    expect(container!.innerHTML).toContain("No active pipelines");
+    expect(container?.innerHTML).toContain("No active runs");
   });
 
   it("renders pipeline cards when pipelines exist", async () => {
@@ -137,20 +137,21 @@ describe("OverviewView", () => {
     overviewView.render(data);
     const container = document.getElementById("active-pipelines");
     expect(container).toBeTruthy();
-    expect(container!.innerHTML).toContain("#42");
-    expect(container!.innerHTML).toContain("Fix bug");
-    expect(container!.innerHTML).toContain("pipeline-card");
+    expect(container?.innerHTML).toContain("#42");
+    expect(container?.innerHTML).toContain("Fix bug");
+    expect(container?.innerHTML).toContain("pipeline-card");
   });
 
   it("handles null/undefined state gracefully", async () => {
     const { overviewView } = await import("./overview");
     const data = emptyFleetState();
-    (data as any).pipelines = null;
-    (data as any).queue = undefined;
-    (data as any).events = undefined;
+    const raw = data as unknown as Record<string, unknown>;
+    raw.pipelines = null;
+    raw.queue = undefined;
+    raw.events = undefined;
     expect(() => overviewView.render(data)).not.toThrow();
     const pipelinesEl = document.getElementById("active-pipelines");
-    expect(pipelinesEl!.innerHTML).toContain("No active pipelines");
+    expect(pipelinesEl?.innerHTML).toContain("No active runs");
   });
 
   it("renders queue empty state", async () => {
@@ -159,7 +160,7 @@ describe("OverviewView", () => {
     overviewView.render(data);
     const queueEl = document.getElementById("queue-list");
     expect(queueEl).toBeTruthy();
-    expect(queueEl!.innerHTML).toContain("Queue clear");
+    expect(queueEl?.innerHTML).toContain("Queue clear");
   });
 
   it("renders activity empty state", async () => {
@@ -168,6 +169,6 @@ describe("OverviewView", () => {
     overviewView.render(data);
     const activityEl = document.getElementById("activity-feed");
     expect(activityEl).toBeTruthy();
-    expect(activityEl!.innerHTML).toContain("Awaiting events");
+    expect(activityEl?.innerHTML).toContain("Awaiting events");
   });
 });
